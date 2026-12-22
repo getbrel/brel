@@ -9,20 +9,6 @@ const COUNTRY_CONTINENT: Record<string, string> = {
   ZA: 'AF', NG: 'AF', EG: 'AF',
 };
 
-const COUNTRY_DEFAULT_CITY: Record<string, { region: string; city: string }> = {
-  US: { region: 'US-CA', city: 'San Francisco' },
-  CA: { region: 'CA-ON', city: 'Toronto' },
-  GB: { region: 'GB-LND', city: 'London' },
-  DE: { region: 'DE-BE', city: 'Berlin' },
-  FR: { region: 'FR-IDF', city: 'Paris' },
-  JP: { region: 'JP-13', city: 'Tokyo' },
-  SG: { region: 'SG-01', city: 'Singapore' },
-  IN: { region: 'IN-KA', city: 'Bengaluru' },
-  AU: { region: 'AU-NSW', city: 'Sydney' },
-  BR: { region: 'BR-SP', city: 'Sao Paulo' },
-  NL: { region: 'NL-NH', city: 'Amsterdam' },
-};
-
 /**
  * Validates that a URL uses only http: or https: and parses cleanly.
  */
@@ -196,7 +182,7 @@ export function readEdgeGeo(request: Request): EdgeGeoContext {
     ? geoOverride
     : /^[A-Z]{2}$/i.test(cfCountry)
       ? cfCountry.toUpperCase()
-      : 'US';
+      : '';
 
   const coloOverride = url.searchParams.get('__colo')?.trim().toUpperCase() || '';
   const cfColo =
@@ -207,31 +193,27 @@ export function readEdgeGeo(request: Request): EdgeGeoContext {
     ? coloOverride
     : cfColo.length > 0
       ? cfColo.toUpperCase()
-      : 'YYZ';
+      : '';
 
-  const defaults = COUNTRY_DEFAULT_CITY[country] ?? { region: `${country}-01`, city: 'Unknown' };
   const hdrRegion = request.headers.get('X-CF-Region') ?? '';
   const hdrCity = request.headers.get('X-CF-City') ?? '';
   const hdrContinent = request.headers.get('X-CF-Continent') ?? '';
 
-  const region =
-    geoOverride
-      ? defaults.region
-      : typeof cf?.region === 'string' && cf.region.length > 0
-        ? cf.region
-        : hdrRegion || defaults.region;
-  const city =
-    geoOverride
-      ? defaults.city
-      : typeof cf?.city === 'string' && cf.city.length > 0
-        ? cf.city
-        : hdrCity || defaults.city;
-  const continent =
-    geoOverride
-      ? COUNTRY_CONTINENT[country] ?? 'NA'
-      : typeof cf?.continent === 'string' && cf.continent.length > 0
-        ? cf.continent
-        : hdrContinent || COUNTRY_CONTINENT[country] || 'NA';
+  const region = geoOverride
+    ? ''
+    : typeof cf?.region === 'string' && cf.region.length > 0
+      ? cf.region
+      : hdrRegion;
+  const city = geoOverride
+    ? ''
+    : typeof cf?.city === 'string' && cf.city.length > 0
+      ? cf.city
+      : hdrCity;
+  const continent = geoOverride
+    ? COUNTRY_CONTINENT[country] ?? ''
+    : typeof cf?.continent === 'string' && cf.continent.length > 0
+      ? cf.continent
+      : hdrContinent || (country ? COUNTRY_CONTINENT[country] ?? '' : '');
 
   const devParam = url.searchParams.get('__device')?.trim().toLowerCase() || '';
   let osOverride: string | null = null;

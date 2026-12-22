@@ -613,6 +613,60 @@ export class LinkWorkspaceDO {
       )
     `);
 
+    const geoMigrationDone = this.state.storage.sql
+      .exec(`SELECT value FROM integration_settings WHERE key = 'migration_backfill_conversion_geo_v1' LIMIT 1`)
+      .toArray()[0];
+    if (!geoMigrationDone) {
+      const legacyRows = this.state.storage.sql
+        .exec(
+          `SELECT id, click_id FROM events
+           WHERE event_type IN ('lead', 'sale')
+             AND country = 'US'
+             AND region = 'US-CA'
+             AND city = 'San Francisco'
+             AND device = 'Desktop'
+             AND browser = 'API'
+             AND os = 'Other'`,
+        )
+        .toArray();
+      for (const row of legacyRows) {
+        const rowId = String(row.id ?? '');
+        const clickId = String(row.click_id ?? '');
+        const clickRow = clickId
+          ? this.state.storage.sql
+              .exec(
+                `SELECT country, region, city, continent, device, browser, os, colo
+                 FROM events WHERE click_id = ? AND event_type = 'click' ORDER BY timestamp DESC LIMIT 1`,
+                clickId,
+              )
+              .toArray()[0]
+          : undefined;
+        if (clickRow) {
+          this.state.storage.sql.exec(
+            `UPDATE events SET country = ?, region = ?, city = ?, continent = ?, device = ?, browser = ?, os = ?, colo = ? WHERE id = ?`,
+            String(clickRow.country ?? ''),
+            String(clickRow.region ?? ''),
+            String(clickRow.city ?? ''),
+            String(clickRow.continent ?? ''),
+            String(clickRow.device ?? ''),
+            String(clickRow.browser ?? ''),
+            String(clickRow.os ?? ''),
+            String(clickRow.colo ?? ''),
+            rowId,
+          );
+        } else {
+          this.state.storage.sql.exec(
+            `UPDATE events SET country = '', region = '', city = '', continent = '', device = '', browser = '', os = '', colo = '' WHERE id = ?`,
+            rowId,
+          );
+        }
+      }
+      this.state.storage.sql.exec(
+        `INSERT OR REPLACE INTO integration_settings (key, value, updated_at) VALUES ('migration_backfill_conversion_geo_v1', '1', ?)`,
+        new Date().toISOString(),
+      );
+    }
+
     this.initialized = true;
   }
 
@@ -1145,18 +1199,41 @@ export class LinkWorkspaceDO {
     const metaJson = JSON.stringify(params.metadata ?? {});
     const resolvedClickId = params.clickId || customer.clickId || '';
     let variantIndex: number | null = null;
+    let clickGeo: {
+      country: string;
+      region: string;
+      city: string;
+      continent: string;
+      device: string;
+      browser: string;
+      os: string;
+      colo: string;
+    } | null = null;
     if (resolvedClickId) {
       const clickRow = this.state.storage.sql
         .exec(
-          `SELECT variant_index FROM events WHERE click_id = ? AND event_type = 'click' AND variant_index IS NOT NULL LIMIT 1`,
+          `SELECT variant_index, country, region, city, continent, device, browser, os, colo
+           FROM events WHERE click_id = ? AND event_type = 'click' ORDER BY timestamp DESC LIMIT 1`,
           resolvedClickId,
         )
         .toArray()[0];
-      if (clickRow && clickRow.variant_index !== null && clickRow.variant_index !== undefined) {
-        const parsedVar = Number(clickRow.variant_index);
-        if (Number.isInteger(parsedVar) && parsedVar >= 0) {
-          variantIndex = parsedVar;
+      if (clickRow) {
+        if (clickRow.variant_index !== null && clickRow.variant_index !== undefined) {
+          const parsedVar = Number(clickRow.variant_index);
+          if (Number.isInteger(parsedVar) && parsedVar >= 0) {
+            variantIndex = parsedVar;
+          }
         }
+        clickGeo = {
+          country: String(clickRow.country ?? ''),
+          region: String(clickRow.region ?? ''),
+          city: String(clickRow.city ?? ''),
+          continent: String(clickRow.continent ?? ''),
+          device: String(clickRow.device ?? ''),
+          browser: String(clickRow.browser ?? ''),
+          os: String(clickRow.os ?? ''),
+          colo: String(clickRow.colo ?? ''),
+        };
       }
     }
 
@@ -1173,18 +1250,18 @@ export class LinkWorkspaceDO {
       params.link.key,
       params.link.url,
       now,
-      params.country ?? 'US',
-      params.region ?? 'US-CA',
-      params.city ?? 'San Francisco',
-      params.continent ?? 'NA',
-      params.device ?? 'Desktop',
-      params.browser ?? 'API',
-      params.os ?? 'Other',
+      clickGeo?.country || params.country || '',
+      clickGeo?.region || params.region || '',
+      clickGeo?.city || params.city || '',
+      clickGeo?.continent || params.continent || '',
+      clickGeo?.device || params.device || '',
+      clickGeo?.browser || params.browser || '',
+      clickGeo?.os || params.os || '',
       params.referer ?? (processor === 'stripe' ? 'stripe.com' : 'api-webhook'),
       params.link.utm_source ?? '',
       params.link.utm_medium ?? '',
       params.link.utm_campaign ?? '',
-      params.colo ?? 'YYZ',
+      clickGeo?.colo || params.colo || '',
       params.routeReason ?? params.attributionSource,
       customerDisplayId,
       params.eventName,
@@ -2023,7 +2100,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       let chosenVariantIndex: number | null = null;
       let setStickyAbCookie = false;
 
-      if (geoRules[edge.country] && isSafeHttpUrl(geoRules[edge.country])) {
+      if (edge.country && geoRules[edge.country] && isSafeHttpUrl(geoRules[edge.country])) {
         targetUrl = geoRules[edge.country]!;
         routeReason = `geo:${edge.country}`;
       } else if (effectiveOs === 'iOS' && link.ios && isSafeHttpUrl(link.ios)) {
@@ -2257,7 +2334,11 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       }
 
       const edge = readEdgeGeo(request);
-      const ua = parseUserAgent(request.headers.get('User-Agent'));
+      const rawUa = request.headers.get('User-Agent');
+      const ua = rawUa ? parseUserAgent(rawUa) : null;
+      const hasRealClientUa = Boolean(
+        ua && ((ua.browser !== 'CLI' && ua.browser !== 'Other') || ua.os !== 'Other' || edge.deviceOverride || edge.osOverride),
+      );
       const grossCents = isSale ? Math.max(0, Math.round(Number(body.amountCents ?? body.amount ?? 4900) || 0)) : 0;
       const taxCents = isSale ? Math.max(0, Math.round(Number(body.taxCents) || 0)) : 0;
       const netCents = isSale ? Math.max(0, grossCents - taxCents) : 0;
@@ -2287,14 +2368,14 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         paymentProcessor: processor,
         invoiceId,
         metadata,
-        country: edge.country,
-        region: edge.region,
-        city: edge.city,
-        continent: edge.continent,
-        device: edge.deviceOverride ?? ua.device,
-        browser: ua.browser,
-        os: edge.osOverride ?? ua.os,
-        colo: edge.colo,
+        country: edge.country || undefined,
+        region: edge.region || undefined,
+        city: edge.city || undefined,
+        continent: edge.continent || undefined,
+        device: hasRealClientUa ? (edge.deviceOverride ?? ua!.device) : undefined,
+        browser: hasRealClientUa ? ua!.browser : undefined,
+        os: hasRealClientUa ? (edge.osOverride ?? ua!.os) : undefined,
+        colo: edge.colo || undefined,
       });
 
       return Response.json(
@@ -3326,6 +3407,27 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         return Response.json({ ok: true, handled: false, attributed: false, eventType });
       }
 
+      const pixelEdge = readEdgeGeo(request);
+      const pixelRawUa = request.headers.get('User-Agent');
+      const pixelUa = pixelRawUa ? parseUserAgent(pixelRawUa) : null;
+      const pixelHasClientUa = Boolean(
+        pixelUa &&
+          ((pixelUa.browser !== 'CLI' && pixelUa.browser !== 'Other') ||
+            pixelUa.os !== 'Other' ||
+            pixelEdge.deviceOverride ||
+            pixelEdge.osOverride),
+      );
+      const pixelFallbackGeo = {
+        country: pixelEdge.country || undefined,
+        region: pixelEdge.region || undefined,
+        city: pixelEdge.city || undefined,
+        continent: pixelEdge.continent || undefined,
+        device: pixelHasClientUa ? (pixelEdge.deviceOverride ?? pixelUa!.device) : undefined,
+        browser: pixelHasClientUa ? pixelUa!.browser : undefined,
+        os: pixelHasClientUa ? (pixelEdge.osOverride ?? pixelUa!.os) : undefined,
+        colo: pixelEdge.colo || undefined,
+      };
+
       if (eventType === 'checkout_started') {
         const custExt = hints.customerExternalId ?? (hints.checkoutToken ? `chk_${hints.checkoutToken.slice(0, 24)}` : null);
         const rec = this.recordLeadOrSale({
@@ -3344,6 +3446,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           paymentProcessor: 'shopify',
           referer: 'shopify.com',
           metadata: { checkoutToken: hints.checkoutToken },
+          ...pixelFallbackGeo,
         });
         return Response.json({ ok: true, handled: true, eventType: 'lead', slug: attr.link.key, eventId: rec.eventId });
       }
@@ -3383,6 +3486,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           shopifyOrderId: orderId,
           referer: 'shopify.com',
           metadata: { ...hints.metadata, via: 'shopify_web_pixel', orderId },
+          ...pixelFallbackGeo,
         });
 
         const logId = `shp_px_${generateRandomSlug(10)}`;
@@ -3980,14 +4084,14 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
 
       const topCountriesRows = this.state.storage.sql
         .exec(
-          `SELECT country, COUNT(*) AS clicks FROM events ${clickWhereSql} GROUP BY country ORDER BY clicks DESC LIMIT 6`,
+          `SELECT country, COUNT(*) AS clicks FROM events ${clickWhereSql} AND country != '' GROUP BY country ORDER BY clicks DESC LIMIT 6`,
           ...args,
         )
         .toArray();
 
       const topCitiesRows = this.state.storage.sql
         .exec(
-          `SELECT city, country, COUNT(*) AS clicks FROM events ${clickWhereSql} GROUP BY city, country ORDER BY clicks DESC LIMIT 6`,
+          `SELECT city, country, COUNT(*) AS clicks FROM events ${clickWhereSql} AND city != '' GROUP BY city, country ORDER BY clicks DESC LIMIT 6`,
           ...args,
         )
         .toArray();
@@ -4001,7 +4105,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
 
       const topDevicesRows = this.state.storage.sql
         .exec(
-          `SELECT device, COUNT(*) AS clicks FROM events ${clickWhereSql} GROUP BY device ORDER BY clicks DESC LIMIT 5`,
+          `SELECT device, COUNT(*) AS clicks FROM events ${clickWhereSql} AND device != '' GROUP BY device ORDER BY clicks DESC LIMIT 5`,
           ...args,
         )
         .toArray();

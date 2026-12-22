@@ -773,7 +773,8 @@ export function AnalyticsView({
                 geoRows.map((row) => {
                   const maxVal = Math.max(...geoRows.map((r) => r.value), 1);
                   const pct = Math.max(4, Math.round((row.value / maxVal) * 86));
-                  const label = geoTab === 'country' ? COUNTRY_NAMES[row.key] || row.key : row.key;
+                  const label =
+                    row.key === '(none)' ? 'Unknown' : geoTab === 'country' ? COUNTRY_NAMES[row.key] || row.key : row.key;
                   const active = filters[geoTab] === row.key;
                   return (
                     <button
@@ -844,7 +845,7 @@ export function AnalyticsView({
                           background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(20, 20, 19, 0.05)',
                         }}
                       />
-                      <span className="bar-row-content truncate">{row.key}</span>
+                      <span className="bar-row-content truncate">{row.key === '(none)' ? 'Unknown' : row.key}</span>
                       <span className="bar-row-val">
                         {metric === 'sales' ? formatCurrency(row.value) : row.value.toLocaleString()}
                       </span>

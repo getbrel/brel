@@ -183,7 +183,11 @@ export function buildWhereClause(filters: AnalyticsFilters): string {
   for (const [field, col] of eqMap) {
     const val = filters[field];
     if (typeof val === 'string' && val.length > 0) {
-      clauses.push(`${col} = ${escapeSqlLiteral(val)}`);
+      if (val === '(none)') {
+        clauses.push(`COALESCE(${col}, '') = ''`);
+      } else {
+        clauses.push(`${col} = ${escapeSqlLiteral(val)}`);
+      }
     }
   }
 
@@ -448,22 +452,28 @@ class EdgeDuckDbEngine {
       cutoffMs = Date.now() - msMap[filters.interval];
     }
 
+    const matchesFilter = (actual: string | undefined, expected: string | undefined): boolean => {
+      if (!expected) return true;
+      if (expected === '(none)') return !actual;
+      return actual === expected;
+    };
+
     return this.cachedEvents.filter((e) => {
       if (cutoffMs && Date.parse(e.timestamp) < cutoffMs) return false;
-      if (filters.slug && e.slug !== filters.slug) return false;
-      if (filters.url && e.url !== filters.url) return false;
-      if (filters.country && e.country !== filters.country) return false;
-      if (filters.region && e.region !== filters.region) return false;
-      if (filters.city && e.city !== filters.city) return false;
-      if (filters.continent && e.continent !== filters.continent) return false;
-      if (filters.device && e.device !== filters.device) return false;
-      if (filters.browser && e.browser !== filters.browser) return false;
-      if (filters.os && e.os !== filters.os) return false;
-      if (filters.referer && e.referer !== filters.referer) return false;
-      if (filters.utmSource && e.utmSource !== filters.utmSource) return false;
-      if (filters.utmMedium && e.utmMedium !== filters.utmMedium) return false;
-      if (filters.utmCampaign && e.utmCampaign !== filters.utmCampaign) return false;
-      if (filters.colo && e.colo !== filters.colo) return false;
+      if (!matchesFilter(e.slug, filters.slug)) return false;
+      if (!matchesFilter(e.url, filters.url)) return false;
+      if (!matchesFilter(e.country, filters.country)) return false;
+      if (!matchesFilter(e.region, filters.region)) return false;
+      if (!matchesFilter(e.city, filters.city)) return false;
+      if (!matchesFilter(e.continent, filters.continent)) return false;
+      if (!matchesFilter(e.device, filters.device)) return false;
+      if (!matchesFilter(e.browser, filters.browser)) return false;
+      if (!matchesFilter(e.os, filters.os)) return false;
+      if (!matchesFilter(e.referer, filters.referer)) return false;
+      if (!matchesFilter(e.utmSource, filters.utmSource)) return false;
+      if (!matchesFilter(e.utmMedium, filters.utmMedium)) return false;
+      if (!matchesFilter(e.utmCampaign, filters.utmCampaign)) return false;
+      if (!matchesFilter(e.colo, filters.colo)) return false;
       if (filters.qr && String(e.qr) !== filters.qr) return false;
       return true;
     });

@@ -3408,9 +3408,15 @@ app.post('/api/pixel/shopify/:token', async (c) => {
     return withPixelCors(c.json({ ok: false, code: 'NOT_FOUND', message: 'Unknown Shopify pixel endpoint.' }, 404));
   }
   const rawBytes = await c.req.raw.arrayBuffer();
+  const cfHeaders = copyCfHeaders(c.req.raw);
+  const pixelHeaders = new Headers({ 'Content-Type': 'application/json' });
+  for (const h of ['X-CF-Colo', 'X-CF-Country', 'X-CF-Region', 'X-CF-City', 'X-CF-Continent', 'User-Agent']) {
+    const val = cfHeaders.get(h);
+    if (val) pixelHeaders.set(h, val);
+  }
   const res = await forwardToWorkspace(c.env, ws, '/pixel/shopify', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: pixelHeaders,
     body: rawBytes,
   });
   return withPixelCors(res);

@@ -44,6 +44,20 @@ function renderEventBadge(ev: AnalyticsEventRecord) {
   return <span className={`status-badge ${tone}`}>{label}</span>;
 }
 
+function formatLocation(ev: AnalyticsEventRecord): string {
+  const parts = [ev.city?.trim(), ev.country?.trim()].filter(Boolean);
+  return parts.length > 0 ? parts.join(', ') : '—';
+}
+
+function formatDevice(ev: AnalyticsEventRecord, compact = false): string {
+  const device = ev.device?.trim() || '';
+  const os = ev.os?.trim() || '';
+  if (device && os) {
+    return compact ? `${device} (${os})` : `${device} · ${os}`;
+  }
+  return device || os || '—';
+}
+
 function renderSource(ev: AnalyticsEventRecord) {
   if (ev.qr === 1) {
     return (
@@ -143,18 +157,22 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((ev) => (
-                    <tr key={ev.id}>
-                      <td>{renderEventBadge(ev)}</td>
-                      <td style={{ fontWeight: 600 }}>/{ev.slug}</td>
-                      <td>{ev.city}, {ev.country}</td>
-                      <td>{ev.device} · {ev.os}</td>
-                      <td>{renderSource(ev)}</td>
-                      <td className="tabular" style={{ color: 'var(--ink-secondary)' }}>
-                        {new Date(ev.timestamp).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))
+                  filtered.map((ev) => {
+                    const location = formatLocation(ev);
+                    const device = formatDevice(ev);
+                    return (
+                      <tr key={ev.id}>
+                        <td>{renderEventBadge(ev)}</td>
+                        <td style={{ fontWeight: 600 }}>/{ev.slug}</td>
+                        <td style={location === '—' ? { color: 'var(--ink-muted)' } : undefined}>{location}</td>
+                        <td style={device === '—' ? { color: 'var(--ink-muted)' } : undefined}>{device}</td>
+                        <td>{renderSource(ev)}</td>
+                        <td className="tabular" style={{ color: 'var(--ink-secondary)' }}>
+                          {new Date(ev.timestamp).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -190,11 +208,13 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
                   </span>
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <span>{ev.city}, {ev.country}</span>
-                  <span>·</span>
-                  <span>{ev.device} ({ev.os})</span>
-                  <span>·</span>
-                  <span>{renderSource(ev)}</span>
+                  {[
+                    formatLocation(ev) !== '—' ? <span key="loc">{formatLocation(ev)}</span> : null,
+                    formatDevice(ev, true) !== '—' ? <span key="dev">{formatDevice(ev, true)}</span> : null,
+                    <span key="src">{renderSource(ev)}</span>,
+                  ]
+                    .filter(Boolean)
+                    .flatMap((node, i) => (i === 0 ? [node] : [<span key={`sep-${i}`}>·</span>, node]))}
                 </div>
               </div>
             ))

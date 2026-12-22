@@ -3433,4 +3433,207 @@ describe('Brel Worker & SQLite Durable Object API', () => {
       console.error = origError;
     }
   });
+
+  it('inherits click geo/device on conversions and never fabricates San Francisco or US defaults', async () => {
+    async function signShopifyWebhook(rawBody: string, secret: string): Promise<string> {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+      );
+      const buf = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
+      return btoa(String.fromCharCode(...new Uint8Array(buf)));
+    }
+
+    const env = createMemoryWorkspaceEnv('test-geo-inherit-secret', {
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+    const sessionCookie = await loginDevSession(env, 'geo-owner@getbrel.com');
+
+    // Create a tracked Shopify link with a backup discount code
+    const createLinkRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'geo-board',
+          url: 'https://demo.myshopify.com/products/board',
+          trackConversion: true,
+          promoCode: 'GEO10',
+        }),
+      },
+      env,
+    );
+    expect(createLinkRes.status).toBe(201);
+
+    // Configure Shopify integration
+    const shpSecret = 'shpss_geo_secret_2026';
+    const saveCfgRes = await app.request(
+      '/api/integrations/shopify',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          shopDomain: 'demo.myshopify.com',
+          webhookSecret: shpSecret,
+          cookieDays: 90,
+        }),
+      },
+      env,
+    );
+    expect(saveCfgRes.status).toBe(200);
+    const cfgJson = (await saveCfgRes.json()) as {
+      config: { webhookUrl: string; pixelUrl: string };
+    };
+    const webhookPath = new URL(cfgJson.config.webhookUrl).pathname;
+    const pixelPath = new URL(cfgJson.config.pixelUrl).pathname;
+
+    // 1. Click with real Mississauga / Linux Chrome headers
+    const clickRes = await app.request(
+      '/r/geo-board',
+      {
+        headers: {
+          'X-CF-Country': 'CA',
+          'X-CF-Region': 'CA-ON',
+          'X-CF-City': 'Mississauga',
+          'X-CF-Continent': 'NA',
+          'X-CF-Colo': 'YYZ',
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/154.0.0.0 Safari/537.36',
+        },
+      },
+      env,
+    );
+    expect(clickRes.status).toBe(302);
+    const clickId = clickRes.headers.get('X-Click-Id') ?? '';
+    expect(clickId).toMatch(/^clk_/);
+
+    // Shopify pixel checkout_started (no CF headers)
+    const pixelRes = await app.request(
+      pixelPath,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'checkout_started',
+          clickId,
+          checkoutToken: 'chk_geo_1',
+        }),
+      },
+      env,
+    );
+    expect(pixelRes.status).toBe(200);
+
+    // Shopify webhook orders/paid for that click (no CF headers)
+    const orderBody = JSON.stringify({
+      id: 7700112233,
+      financial_status: 'paid',
+      currency: 'CAD',
+      subtotal_price: '100.00',
+      total_tax: '13.00',
+      total_price: '113.00',
+      note_attributes: [{ name: 'brel_id', value: clickId }],
+      customer: { id: 4242 },
+    });
+    const orderRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Webhook-Id': 'wh_geo_1',
+          'X-Shopify-Hmac-Sha256': await signShopifyWebhook(orderBody, shpSecret),
+        },
+        body: orderBody,
+      },
+      env,
+    );
+    expect(orderRes.status).toBe(200);
+
+    // 2. Discount-code-only Shopify webhook orders/paid (no prior click)
+    const promoBody = JSON.stringify({
+      id: 7700112244,
+      financial_status: 'paid',
+      currency: 'CAD',
+      subtotal_price: '50.00',
+      total_tax: '6.50',
+      total_price: '56.50',
+      discount_codes: [{ code: 'GEO10' }],
+      customer: { id: 9898 },
+    });
+    const promoRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Webhook-Id': 'wh_geo_2',
+          'X-Shopify-Hmac-Sha256': await signShopifyWebhook(promoBody, shpSecret),
+        },
+        body: promoBody,
+      },
+      env,
+    );
+    expect(promoRes.status).toBe(200);
+
+    // 3. Click with no CF geo headers and no __geo param
+    const bareClickRes = await app.request('/r/geo-board', {}, env);
+    expect(bareClickRes.status).toBe(302);
+    const bareClickId = bareClickRes.headers.get('X-Click-Id') ?? '';
+
+    const eventsRes = await app.request('/api/events?limit=20', { headers: { Cookie: sessionCookie } }, env);
+    expect(eventsRes.status).toBe(200);
+    const eventsJson = (await eventsRes.json()) as {
+      events: Array<{
+        id: string;
+        eventType: string;
+        eventName: string;
+        country: string;
+        region: string;
+        city: string;
+        device: string;
+        os: string;
+      }>;
+    };
+
+    const leadEv = eventsJson.events.find((e) => e.eventType === 'lead');
+    expect(leadEv).toMatchObject({
+      country: 'CA',
+      region: 'CA-ON',
+      city: 'Mississauga',
+      device: 'Desktop',
+      os: 'Linux',
+    });
+
+    const attributedSale = eventsJson.events.find((e) => e.eventType === 'sale' && e.city === 'Mississauga');
+    expect(attributedSale).toMatchObject({
+      country: 'CA',
+      region: 'CA-ON',
+      city: 'Mississauga',
+      device: 'Desktop',
+      os: 'Linux',
+    });
+
+    const promoSale = eventsJson.events.find((e) => e.eventType === 'sale' && e.id !== attributedSale?.id);
+    expect(promoSale).toMatchObject({
+      country: '',
+      city: '',
+      device: '',
+      os: '',
+    });
+
+    const bareClick = eventsJson.events.find((e) => e.id === bareClickId);
+    expect(bareClick).toMatchObject({
+      country: '',
+      city: '',
+    });
+
+    expect(eventsJson.events.some((e) => e.city === 'San Francisco')).toBe(false);
+  });
 });
