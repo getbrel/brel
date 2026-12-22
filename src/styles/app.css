@@ -752,7 +752,8 @@ code {
 }
 
 .pill-amber,
-.status-badge.amber {
+.status-badge.amber,
+.status-badge.orange {
   background: var(--amber-bg);
   color: var(--amber-ink);
 }
@@ -760,7 +761,8 @@ code {
 .pill-neutral,
 .status-badge.gray,
 .status-badge.blue,
-.status-badge.purple {
+.status-badge.purple,
+.status-badge.tint {
   background: var(--surface-subtle);
   color: var(--ink-secondary);
 }
@@ -828,6 +830,42 @@ code {
 .metric-tab.active {
   color: var(--ink);
   border-bottom-color: var(--ink);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.search-box {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.search-box > svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.search-box .input {
+  padding-left: 36px;
 }
 
 /* ---------- Landing / AuthGate (Screen 01) ---------- */
@@ -1436,6 +1474,14 @@ code {
   display: inline-flex;
 }
 
+.desktop-only-table {
+  display: block;
+}
+
+.mobile-only-list {
+  display: none;
+}
+
 .ledger-hide-sm {
   display: block;
 }
@@ -1452,8 +1498,13 @@ code {
 
   .sidebar-shell,
   .desktop-only-cta,
+  .desktop-only-table,
   .ledger-hide-sm {
     display: none;
+  }
+
+  .mobile-only-list {
+    display: block;
   }
 
   .mobile-header {

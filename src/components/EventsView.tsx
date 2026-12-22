@@ -80,7 +80,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
     <>
       {!embedded && (
         <div className="page-header">
-          <div className="page-header-meta">
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
             <h1 className="page-title">Live Activity</h1>
             <p className="page-subtitle">Clicks, QR scans, signups, and sales across your links</p>
           </div>
@@ -101,7 +101,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
               />
             </div>
 
-            <div className="segmented" style={{ flex: '1 1 260px', maxWidth: 340 }}>
+            <div className="segmented" role="group" aria-label="Filter activity type" style={{ flex: '0 0 auto' }}>
               {([
                 { id: 'all', label: 'All' },
                 { id: 'click', label: 'Clicks' },
