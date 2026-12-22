@@ -1,0 +1,59 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "brel-dev",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/*", "!/assets/*", "!/icons/*", "!/manifest.webmanifest", "!/sw.js"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WORKSPACES",
+        "class_name": "LinkWorkspaceDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["LinkWorkspaceDO"]
+    }
+  ],
+  "vars": {
+    "APP_NAME": "Brel",
+    "APP_ENV": "development",
+    "CUSTOM_DOMAIN_CNAME_TARGET": "cname.brel.cc"
+  },
+  "env": {
+    "production": {
+      "name": "brel",
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "WORKSPACES",
+            "class_name": "LinkWorkspaceDO"
+          }
+        ]
+      },
+      "routes": [
+        { "pattern": "getbrel.com", "custom_domain": true },
+        { "pattern": "www.getbrel.com", "custom_domain": true },
+        { "pattern": "brel.cc", "custom_domain": true },
+        { "pattern": "*/*", "zone_name": "brel.cc" }
+      ],
+      "vars": {
+        "APP_NAME": "Brel",
+        "APP_ENV": "production",
+        "APP_HOST": "getbrel.com",
+        "SHORT_HOST": "brel.cc",
+        "CUSTOM_DOMAIN_CNAME_TARGET": "cname.brel.cc",
+        "CF_SAAS_ZONE_ID": "c9f0e8337b9b6b223e9001eb7414702e"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+services:
+  stripe-mock:
+    image: stripe/stripe-mock:latest
+    ports:
+      - "12111:12111"
+      - "12112:12112"
+
+  stripe-cli:
+    image: stripe/stripe-cli:latest
+    profiles: ["live-sandbox"]
+    environment:
+      - STRIPE_API_KEY=${STRIPE_SECRET_KEY}
+    command: >
+      listen
+      --api-key ${STRIPE_SECRET_KEY}
+      --forward-to http://host.docker.internal:8787/webhooks/stripe-billing
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

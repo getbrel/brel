@@ -1,0 +1,44 @@
+{
+  "id": "app.getbrel.stripe",
+  "version": "1.0.0",
+  "name": "Brel Revenue Attribution",
+  "post_install_action": {
+    "type": "external",
+    "url": "https://getbrel.com/extensions/stripe"
+  },
+  "ui_extension": {
+    "views": [
+      {
+        "viewport": "stripe.dashboard.customer.detail",
+        "component": "CustomerAttribution"
+      }
+    ],
+    "content_security_policy": {
+      "connect-src": ["https://getbrel.com"],
+      "purpose": "Display attributed Brel short link, click cookie ID, campaign source, and pre-tax revenue for each Stripe customer."
+    }
+  },
+  "permissions": [
+    {
+      "permission": "customer_read",
+      "purpose": "Match Stripe Customer objects and metadata to original brelClickId attribution records."
+    },
+    {
+      "permission": "checkout_session_read",
+      "purpose": "Read client_reference_id (brel_id_*) and strip tax from Checkout Sessions."
+    },
+    {
+      "permission": "invoice_read",
+      "purpose": "Track subscription renewals and strip tax from paid invoices."
+    },
+    {
+      "permission": "charge_read",
+      "purpose": "Reconcile full and partial refunds against attributed revenue."
+    },
+    {
+      "permission": "dispute_read",
+      "purpose": "Hold revenue when a dispute opens and release or void when closed."
+    }
+  ],
+  "distribution_type": "public"
+}

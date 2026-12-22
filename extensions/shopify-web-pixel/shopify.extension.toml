@@ -1,0 +1,28 @@
+name = "Brel Attribution Pixel"
+type = "web_pixel_extension"
+uid = "brel-web-pixel-extension"
+runtime_context = "strict"
+
+[customer_privacy]
+analytics = true
+marketing = true
+preferences = false
+sale_of_data = false
+
+[settings]
+type = "object"
+
+[settings.fields.brel_origin]
+name = "Brel Origin URL"
+description = "Your Brel origin (for example https://getbrel.com)"
+type = "single_line_text_field"
+
+[settings.fields.pixel_token]
+name = "Workspace Pixel Token"
+description = "Copy your private Shopify Pixel token from Brel -> Sales -> Shopify"
+type = "single_line_text_field"
+
+[settings.fields.cookie_days]
+name = "First-party Cookie Lifetime (days)"
+description = "Number of days to retain the brel_id attribution cookie (default: 90)"
+type = "number_integer"

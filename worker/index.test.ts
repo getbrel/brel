@@ -1,0 +1,2454 @@
+import { describe, expect, it } from 'vitest';
+import { computePkceChallenge, generateTotpCode } from './auth-crypto.ts';
+import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
+import { verifyShopifyOAuthHmac } from './shopify-api.ts';
+import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
+
+function base64UrlEncode(input: Uint8Array | string): string {
+  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createTestAccessKeyMaterial() {
+  const keyPair = (await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  )) as CryptoKeyPair;
+
+  const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
+  const kid = 'test-access-kid-1';
+  const jwksJson = JSON.stringify({
+    keys: [
+      {
+        ...publicJwk,
+        kid,
+        alg: 'RS256',
+        use: 'sig',
+      },
+    ],
+  });
+
+  async function signJwt(payload: Record<string, unknown>, overrideKid = kid): Promise<string> {
+    const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: overrideKid }));
+    const payloadB64 = base64UrlEncode(JSON.stringify(payload));
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const sigBuffer = await crypto.subtle.sign(
+      'RSASSA-PKCS1-v1_5',
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput),
+    );
+    return `${signingInput}.${base64UrlEncode(new Uint8Array(sigBuffer))}`;
+  }
+
+  return { jwksJson, signJwt, kid };
+}
+
+async function loginDevSession(env: BrelEnv, email = 'dev@brel.local'): Promise<string> {
+  const password = 'StrongTestPassword!2026';
+  let authRes = await app.request(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, name: 'Test User' }),
+    },
+    env,
+  );
+  if (authRes.status === 409) {
+    authRes = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      },
+      env,
+    );
+  }
+  expect([200, 201]).toContain(authRes.status);
+  const preCookie = (authRes.headers.get('Set-Cookie') ?? '').match(/brel_session=[^;]+/)?.[0];
+  expect(preCookie).toBeTruthy();
+
+  const authJson = (await authRes.json()) as { user: { mfaEnrolled: boolean } };
+  if (!authJson.user.mfaEnrolled) {
+    const setupRes = await app.request(
+      '/api/auth/mfa/totp/setup',
+      { method: 'POST', headers: { Cookie: preCookie! } },
+      env,
+    );
+    expect(setupRes.status).toBe(200);
+    const { secret } = (await setupRes.json()) as { secret: string };
+    const code = await generateTotpCode(secret);
+    const verifyRes = await app.request(
+      '/api/auth/mfa/totp/verify-setup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: preCookie! },
+        body: JSON.stringify({ code }),
+      },
+      env,
+    );
+    expect(verifyRes.status).toBe(200);
+    const mfaCookie = (verifyRes.headers.get('Set-Cookie') ?? '').match(/brel_session=[^;]+/)?.[0];
+    expect(mfaCookie).toBeTruthy();
+    return mfaCookie!;
+  }
+  return preCookie!;
+}
+
+interface SqliteDb {
+  prepare(sql: string): {
+    all(...args: unknown[]): Record<string, SqlStorageValue>[];
+    run(...args: unknown[]): void;
+  };
+}
+
+const sqliteSpec = 'node:sqlite';
+const { DatabaseSync } = (await import(sqliteSpec)) as {
+  DatabaseSync: new (path: string) => SqliteDb;
+};
+
+function createMemoryWorkspaceEnv(secret = 'test-signing-secret', envOverrides: Partial<BrelEnv> = {}): BrelEnv {
+  const namespaces = new Map<string, LinkWorkspaceDO>();
+
+  function makeDo(name: string): LinkWorkspaceDO {
+    const db = new DatabaseSync(':memory:');
+    const sqlStorage = {
+      exec(query: string, ...bindings: SqlStorageValue[]) {
+        const stmt = db.prepare(query);
+        const trimmed = query.trim().toUpperCase();
+        if (trimmed.startsWith('SELECT') || trimmed.startsWith('PRAGMA')) {
+          const rows = stmt.all(...bindings);
+          return {
+            toArray: () => rows,
+            one: () => rows[0]!,
+          };
+        }
+        stmt.run(...bindings);
+        return {
+          toArray: () => [],
+          one: () => ({}),
+        };
+      },
+    };
+
+    const fakeState = {
+      id: { toString: () => name, name },
+      storage: { sql: sqlStorage },
+    } as unknown as DurableObjectState;
+
+    return new LinkWorkspaceDO(fakeState, { ...envOverrides });
+  }
+
+  const fakeNamespace = {
+    idFromName(name: string) {
+      return name as unknown as DurableObjectId;
+    },
+    get(id: DurableObjectId) {
+      const key = String(id);
+      let instance = namespaces.get(key);
+      if (!instance) {
+        instance = makeDo(key);
+        namespaces.set(key, instance);
+      }
+      return {
+        fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+          const req = input instanceof Request ? input : new Request(input, init);
+          if (req.redirect !== 'manual') {
+            throw new Error(`DO stub.fetch must use redirect: 'manual' (got ${req.redirect})`);
+          }
+          return instance!.fetch(req);
+        },
+      } as unknown as DurableObjectStub;
+    },
+  } as unknown as DurableObjectNamespace;
+
+  return {
+    APP_ENV: 'test',
+    APP_NAME: 'Brel',
+    APP_SIGNING_SECRET: secret,
+    WORKSPACES: fakeNamespace,
+    ...envOverrides,
+  };
+}
+
+describe('Brel Utils & Security Guards', () => {
+  it('validates http(s) URLs and rejects private SSRF hosts', () => {
+    expect(isSafeHttpUrl('https://cloudflare.com/workers')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('data:text/html,<script>')).toBe(false);
+
+    expect(isPrivateOrLoopbackHost('localhost')).toBe(true);
+    expect(isPrivateOrLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isPrivateOrLoopbackHost('0.0.0.0')).toBe(true);
+    expect(isPrivateOrLoopbackHost('169.254.169.254')).toBe(true);
+    expect(isPrivateOrLoopbackHost('10.0.2.15')).toBe(true);
+    expect(isPrivateOrLoopbackHost('192.168.1.1')).toBe(true);
+    expect(isPrivateOrLoopbackHost('[::1]')).toBe(true);
+    expect(isPrivateOrLoopbackHost('::')).toBe(true);
+    expect(isPrivateOrLoopbackHost('[::ffff:127.0.0.1]')).toBe(true);
+    expect(isPrivateOrLoopbackHost('[fc00::1]')).toBe(true);
+    expect(isPrivateOrLoopbackHost('[fe80::1]')).toBe(true);
+    expect(isPrivateOrLoopbackHost('example.com')).toBe(false);
+    expect(isPrivateOrLoopbackHost('fcbarcelona.com')).toBe(false);
+    expect(isPrivateOrLoopbackHost('fdic.gov')).toBe(false);
+  });
+
+  it('parses user agents cleanly', () => {
+    expect(parseUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')).toMatchObject({
+      device: 'Mobile',
+      os: 'iOS',
+      browser: 'Safari',
+      isSocialBot: false,
+    });
+    expect(parseUserAgent('Twitterbot/1.0').isSocialBot).toBe(true);
+  });
+});
+
+describe('Brel Worker & SQLite Durable Object API', () => {
+  it('allows personal emails to register with PBKDF2 password, blocks workspace access until MFA is verified, and issues rotated session cookie', async () => {
+    const env = createMemoryWorkspaceEnv();
+
+    const health = await app.request('/api/health', {}, env);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({ ok: true, app: 'brel', mfaRequired: true, personalEmailsAllowed: true });
+
+    // Demo login must be rejected
+    const demoRes = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ demo: true }),
+      },
+      env,
+    );
+    expect(demoRes.status).toBe(400);
+
+    // Register personal email with strong password
+    const regRes = await app.request(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@gmail.com', password: 'CorrectHorseBatteryStaple!9' }),
+      },
+      env,
+    );
+    expect(regRes.status).toBe(201);
+    const preCookie = (regRes.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    expect(preCookie).toContain('brel_session=');
+
+    // Day-0 frictionless activation: new user can access /api/links and create a link right away
+    const day0Links = await app.request('/api/links', { headers: { Cookie: preCookie } }, env);
+    expect(day0Links.status).toBe(200);
+
+    // Step-Up 2FA protects sensitive mutations before MFA enrollment
+    for (const [path, body] of [
+      ['/api/domains', { hostname: 'go.stepup.local' }],
+      ['/api/agent-keys', { name: 'Step-Up Key' }],
+      ['/api/billing/checkout', { interval: 'yearly', plan: 'pro' }],
+    ] as const) {
+      const blocked = await app.request(
+        path,
+        { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: preCookie }, body: JSON.stringify(body) },
+        env,
+      );
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toMatchObject({ ok: false, code: 'MFA_REQUIRED', stepUp: true, mfaEnrolled: false });
+    }
+
+    // Enroll TOTP MFA
+    const setupRes = await app.request(
+      '/api/auth/mfa/totp/setup',
+      { method: 'POST', headers: { Cookie: preCookie } },
+      env,
+    );
+    const { secret } = (await setupRes.json()) as { secret: string };
+    const code = await generateTotpCode(secret);
+    const verifyRes = await app.request(
+      '/api/auth/mfa/totp/verify-setup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: preCookie },
+        body: JSON.stringify({ code }),
+      },
+      env,
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as { recoveryCodes: string[]; user: { email: string; mfaVerified: boolean } };
+    expect(verifyJson.recoveryCodes.length).toBe(10);
+    expect(verifyJson.user.mfaVerified).toBe(true);
+    const verifiedCookie = (verifyRes.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    expect(verifiedCookie).not.toBe(preCookie);
+
+    // Pre-MFA cookie must now be invalidated (session rotation)
+    const staleCheck = await app.request('/api/auth/me', { headers: { Cookie: preCookie } }, env);
+    expect(await staleCheck.json()).toMatchObject({ authenticated: false });
+
+    // Opt-in always-on 2-step sign-in policy enforces MFA on workspace reads after re-login
+    const policyRes = await app.request(
+      '/api/auth/mfa/policy',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: verifiedCookie },
+        body: JSON.stringify({ requireMfaAlways: true }),
+      },
+      env,
+    );
+    expect(policyRes.status).toBe(200);
+    expect(await policyRes.json()).toMatchObject({ ok: true, requireMfaAlways: true });
+
+    // Re-login requires MFA step-up; replay of the same TOTP code is blocked; recovery code works once
+    const reloginRes = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@gmail.com', password: 'CorrectHorseBatteryStaple!9' }),
+      },
+      env,
+    );
+    expect(reloginRes.status).toBe(200);
+    const reloginCookie = (reloginRes.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+
+    // Pre-MFA re-login cookie must NOT be able to enroll a new TOTP secret or passkey
+    const bypassTotpSetup = await app.request(
+      '/api/auth/mfa/totp/setup',
+      { method: 'POST', headers: { Cookie: reloginCookie } },
+      env,
+    );
+    expect(bypassTotpSetup.status).toBe(403);
+    expect(await bypassTotpSetup.json()).toMatchObject({ code: 'MFA_REQUIRED' });
+
+    const bypassPasskeyReg = await app.request(
+      '/api/auth/passkey/register/options',
+      { method: 'POST', headers: { Cookie: reloginCookie } },
+      env,
+    );
+    expect(bypassPasskeyReg.status).toBe(403);
+    expect(await bypassPasskeyReg.json()).toMatchObject({ code: 'MFA_REQUIRED' });
+
+    const replayRes = await app.request(
+      '/api/auth/mfa/totp/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: reloginCookie },
+        body: JSON.stringify({ code }),
+      },
+      env,
+    );
+    expect(replayRes.status).toBe(401);
+    expect(await replayRes.json()).toMatchObject({ code: 'TOTP_REPLAYED' });
+
+    const recCode = verifyJson.recoveryCodes[0]!;
+    const recOk = await app.request(
+      '/api/auth/mfa/recovery/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: reloginCookie },
+        body: JSON.stringify({ code: recCode }),
+      },
+      env,
+    );
+    expect(recOk.status).toBe(200);
+
+    // Re-using same recovery code must fail
+    const recAgain = await app.request(
+      '/api/auth/mfa/recovery/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: verifiedCookie },
+        body: JSON.stringify({ code: recCode }),
+      },
+      env,
+    );
+    expect(recAgain.status).toBe(401);
+
+    // Cannot disable last MFA factor
+    const disableLast = await app.request(
+      '/api/auth/mfa/totp/disable',
+      { method: 'POST', headers: { Cookie: verifiedCookie } },
+      env,
+    );
+    expect(disableLast.status).toBe(400);
+    expect(await disableLast.json()).toMatchObject({ code: 'LAST_MFA_FACTOR' });
+
+    // Verified cookie succeeds on /api/auth/me
+    const meRes = await app.request('/api/auth/me', { headers: { Cookie: verifiedCookie } }, env);
+    expect(await meRes.json()).toMatchObject({
+      ok: true,
+      authenticated: true,
+      mfaVerified: true,
+      user: { email: 'alice@gmail.com' },
+    });
+  });
+
+  it('blocks SSRF targets on /api/metatags', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const unauthRes = await app.request('/api/metatags?url=https%3A%2F%2Fexample.com', {}, env);
+    expect(unauthRes.status).toBe(401);
+
+    const sessionCookie = await loginDevSession(env);
+    for (const bad of [
+      'http://127.0.0.1:8787/api/health',
+      'http://localhost:3000',
+      'http://169.254.169.254/latest/meta-data',
+      'http://10.0.0.5/admin',
+      'javascript:alert(1)',
+    ]) {
+      const res = await app.request(
+        `/api/metatags?url=${encodeURIComponent(bad)}`,
+        { headers: { Cookie: sessionCookie } },
+        env,
+      );
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('supports link CRUD, geo/iOS routing, password gate, OG bot cloaking, and lead/sale attribution', async () => {
+    const env = createMemoryWorkspaceEnv();
+
+    // Unauthenticated API access must fail closed (401)
+    const unauthLinksRes = await app.request('/api/links', {}, env);
+    expect(unauthLinksRes.status).toBe(401);
+
+    const sessionCookie = await loginDevSession(env);
+
+    // Create tags & folders
+    const tagRes = await app.request(
+      '/api/tags',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ name: 'Campaign', color: '#f97316' }),
+      },
+      env,
+    );
+    expect(tagRes.status).toBe(201);
+    const { tag } = (await tagRes.json()) as { tag: { id: string } };
+
+    // Create smart link with Geo + iOS + UTM + Custom OG
+    const createRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'promo',
+          url: 'https://example.com/default',
+          ios: 'https://apps.apple.com/promo',
+          geo: { JP: 'https://example.jp/promo' },
+          utmSource: 'newsletter',
+          utmMedium: 'email',
+          utmCampaign: 'winter',
+          title: 'Custom Promo Card',
+          description: 'Cloaked social summary',
+          proxy: true,
+          trackConversion: true,
+          tagIds: [tag.id],
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const { link } = (await createRes.json()) as { link: { id: string; key: string } };
+
+    // 1. Geo routing via __geo=JP override (includes 90-day brel_id click cookie & query param)
+    const jpRedirect = await app.request('/r/promo?__geo=JP', {}, env);
+    expect(jpRedirect.status).toBe(302);
+    const jpClickId = jpRedirect.headers.get('X-Click-Id') ?? '';
+    expect(jpClickId).toMatch(/^clk_/);
+    const jpLoc = jpRedirect.headers.get('Location') ?? '';
+    expect(jpLoc).toContain('https://example.jp/promo?');
+    expect(jpLoc).toContain('utm_source=newsletter&utm_medium=email&utm_campaign=winter');
+    expect(jpLoc).toContain(`brel_id=${jpClickId}`);
+    const jpCookie = jpRedirect.headers.get('Set-Cookie') ?? '';
+    expect(jpCookie).toContain(`brel_id=${jpClickId}`);
+    expect(jpCookie).toContain('Max-Age=7776000');
+    expect(jpRedirect.headers.get('X-Route-Reason')).toBe('geo:JP');
+
+    // 2. Device routing via iOS UA
+    const iosRedirect = await app.request(
+      '/r/promo',
+      { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' } },
+      env,
+    );
+    expect(iosRedirect.status).toBe(302);
+    expect(iosRedirect.headers.get('Location')).toContain('https://apps.apple.com/promo');
+    expect(iosRedirect.headers.get('X-Route-Reason')).toBe('device:iOS');
+
+    // 3. Social bot OG card preview
+    const botRes = await app.request(
+      '/r/promo',
+      { headers: { 'User-Agent': 'Twitterbot/1.0' } },
+      env,
+    );
+    expect(botRes.status).toBe(200);
+    const botHtml = await botRes.text();
+    expect(botHtml).toContain('property="og:title" content="Custom Promo Card"');
+
+    // 4. Track Lead and Sale attribution
+    const leadRes = await app.request(
+      '/api/track/lead',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ slug: 'promo', customerId: 'cust_1', eventName: 'Trial' }),
+      },
+      env,
+    );
+    expect(leadRes.status).toBe(201);
+
+    const saleRes = await app.request(
+      '/api/track/sale',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ slug: 'promo', customerId: 'cust_1', amountCents: 9900 }),
+      },
+      env,
+    );
+    expect(saleRes.status).toBe(201);
+
+    // 5. Verify link counters + events table for DuckDB ingestion
+    const listRes = await app.request('/api/links', { headers: { Cookie: sessionCookie } }, env);
+    const listBody = (await listRes.json()) as { links: Array<{ id: string; clicks: number; leads: number; sales: number; saleAmountCents: number }> };
+    const updated = listBody.links.find((l) => l.id === link.id)!;
+    expect(updated.clicks).toBe(2);
+    expect(updated.leads).toBe(1);
+    expect(updated.sales).toBe(1);
+    expect(updated.saleAmountCents).toBe(9900);
+
+    // 6. Password-protected link gate + unlock cookie
+    const pwCreate = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'secret-doc',
+          url: 'https://example.com/secret',
+          password: 's3cr3t',
+        }),
+      },
+      env,
+    );
+    expect(pwCreate.status).toBe(201);
+
+    const locked = await app.request('/r/secret-doc', {}, env);
+    expect(locked.status).toBe(401);
+
+    const wrongForm = new FormData();
+    wrongForm.set('password', 'wrong-pass');
+    const wrongUnlock = await app.request(
+      '/r/secret-doc/unlock',
+      { method: 'POST', body: wrongForm },
+      env,
+    );
+    expect(wrongUnlock.status).toBe(401);
+
+    const form = new FormData();
+    form.set('password', 's3cr3t');
+    const unlock = await app.request(
+      '/r/secret-doc/unlock',
+      { method: 'POST', body: form },
+      env,
+    );
+    expect(unlock.status).toBe(303);
+    const unlockCookie = (unlock.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    const rawPwHash = await sha256Hex('s3cr3t');
+    expect(unlockCookie).not.toContain(rawPwHash);
+
+    const unlocked = await app.request(
+      '/r/secret-doc',
+      { headers: { Cookie: unlockCookie } },
+      env,
+    );
+    expect(unlocked.status).toBe(302);
+    expect(unlocked.headers.get('Location')).toBe('https://example.com/secret');
+  });
+
+  it('seeds demo workspace with 1,000+ analytical events for DuckDB-WASM', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const unauthSeed = await app.request('/api/seed', { method: 'POST' }, env);
+    expect(unauthSeed.status).toBe(401);
+
+    const sessionCookie = await loginDevSession(env);
+    const seedRes = await app.request(
+      '/api/seed',
+      { method: 'POST', headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(seedRes.status).toBe(200);
+    const seedJson = (await seedRes.json()) as { ok: boolean; links: number; events: number };
+    expect(seedJson.ok).toBe(true);
+    expect(seedJson.links).toBeGreaterThanOrEqual(8);
+    expect(seedJson.events).toBeGreaterThan(1100);
+
+    const eventsRes = await app.request(
+      '/api/events?limit=2000',
+      { headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(eventsRes.status).toBe(200);
+    const eventsJson = (await eventsRes.json()) as { ok: boolean; count: number; events: unknown[] };
+    expect(eventsJson.count).toBeGreaterThan(1100);
+  });
+
+  it('supports revocable agent API keys and spec-compliant MCP Streamable HTTP tools, resources, and prompts', async () => {
+    const env = createMemoryWorkspaceEnv();
+
+    // Seed workspace and verify unauthenticated MCP call fails
+    await app.request('/api/seed', { method: 'POST' }, env);
+    const unauthMcp = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      },
+      env,
+    );
+    expect(unauthMcp.status).toBe(401);
+
+    // Discovery GET /mcp
+    const discRes = await app.request('/mcp', {}, env);
+    expect(discRes.status).toBe(200);
+    const discJson = (await discRes.json()) as { ok: boolean; tools: unknown[] };
+    expect(discJson.ok).toBe(true);
+    expect(discJson.tools.length).toBe(8);
+
+    // Register & verify MFA for creator@gmail.com and mint an agent key
+    const sessionCookie = await loginDevSession(env, 'creator@gmail.com');
+    await app.request('/api/seed', { method: 'POST', headers: { Cookie: sessionCookie } }, env);
+
+    const keyCreate = await app.request(
+      '/api/agent-keys',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ name: 'Claude Desktop' }),
+      },
+      env,
+    );
+    expect(keyCreate.status).toBe(201);
+    const keyPayload = (await keyCreate.json()) as {
+      ok: boolean;
+      key: { id: string; prefix: string };
+      token: string;
+    };
+    expect(keyPayload.token).toMatch(/^lt_u-[a-f0-9]{16}_/);
+
+    // Listing agent keys must never expose raw token
+    const keyListRes = await app.request('/api/agent-keys', { headers: { Cookie: sessionCookie } }, env);
+    const keyListJson = (await keyListRes.json()) as { keys: Array<{ id: string; prefix: string }> };
+    expect(JSON.stringify(keyListJson)).not.toContain(keyPayload.token);
+
+    const mcpRpc = async (method: string, params?: Record<string, unknown>, id = 10) => {
+      const res = await app.request(
+        '/mcp',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${keyPayload.token}`,
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+        },
+        env,
+      );
+      return { res, json: (await res.json()) as { jsonrpc: string; result?: Record<string, unknown>; error?: unknown } };
+    };
+
+    const init = await mcpRpc('initialize', { protocolVersion: '2025-03-26', clientInfo: { name: 'test', version: '1' } }, 1);
+    expect(init.res.status).toBe(200);
+    expect((init.json.result as { serverInfo: { name: string } }).serverInfo.name).toBe('Brel');
+
+    const tools = await mcpRpc('tools/list', {}, 2);
+    expect((tools.json.result as { tools: unknown[] }).tools.length).toBe(8);
+
+    const created = await mcpRpc(
+      'tools/call',
+      {
+        name: 'create_link',
+        arguments: {
+          url: 'https://notion.so/summer-guide',
+          slug: 'agent-guide',
+          title: 'Summer Guide',
+          folder: 'Creator Bio',
+          source: 'claude',
+        },
+      },
+      3,
+    );
+    expect(created.res.status).toBe(200);
+    const sc = (created.json.result as { structuredContent: { shortUrl: string } }).structuredContent;
+    expect(sc.shortUrl).toContain('/r/agent-guide');
+
+    const listed = await mcpRpc('tools/call', { name: 'list_links', arguments: { search: 'agent-guide' } }, 4);
+    expect((listed.json.result as { structuredContent: { count: number } }).structuredContent.count).toBe(1);
+
+    const updated = await mcpRpc(
+      'tools/call',
+      {
+        name: 'update_link',
+        arguments: { slug_or_id: 'agent-guide', url: 'https://cal.com/updated-guide' },
+      },
+      5,
+    );
+    expect((updated.json.result as { structuredContent: { link: { url: string } } }).structuredContent.link.url).toBe(
+      'https://cal.com/updated-guide',
+    );
+
+    const summary = await mcpRpc('tools/call', { name: 'get_engagement_summary', arguments: { interval: '30d' } }, 6);
+    expect((summary.json.result as { structuredContent: { summary: { clicks: number } } }).structuredContent.summary.clicks).toBeGreaterThan(1000);
+
+    const compared = await mcpRpc(
+      'tools/call',
+      { name: 'compare_links', arguments: { slugs: ['bio', 'youtube-new'], interval: '30d' } },
+      7,
+    );
+    expect((compared.json.result as { structuredContent: { comparisons: unknown[] } }).structuredContent.comparisons.length).toBe(2);
+
+    const qr = await mcpRpc('tools/call', { name: 'get_qr_code', arguments: { slug: 'agent-guide' } }, 8);
+    expect((qr.json.result as { structuredContent: { qrUrl: string } }).structuredContent.qrUrl).toContain('/r/agent-guide?qr=1');
+
+    const resRead = await mcpRpc('resources/read', { uri: 'brel://engagement/30d' }, 9);
+    expect((resRead.json.result as { contents: Array<{ mimeType: string }> }).contents[0]!.mimeType).toBe('application/json');
+
+    const promptGet = await mcpRpc('prompts/get', { name: 'weekly_engagement_digest', arguments: { interval: '7d' } }, 10);
+    expect((promptGet.json.result as { messages: unknown[] }).messages.length).toBe(1);
+
+    // Revoking key immediately blocks MCP requests with 401
+    const revokeRes = await app.request(
+      `/api/agent-keys/${keyPayload.key.id}`,
+      { method: 'DELETE', headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(revokeRes.status).toBe(200);
+
+    const afterRevoke = await mcpRpc('tools/list', {}, 11);
+    expect(afterRevoke.res.status).toBe(401);
+  });
+
+  it('enforces Cloudflare Access RS256 verification, fail-closed production, workspace isolation, global slug registry, and MCP Portal/Service Token auth', async () => {
+    const { jwksJson, signJwt } = await createTestAccessKeyMaterial();
+    const baseEnv = createMemoryWorkspaceEnv();
+
+    // 1. Production without CF_ACCESS_* and without APP_SIGNING_SECRET must fail closed
+    const misconfiguredProdEnv = {
+      ...baseEnv,
+      APP_ENV: 'production',
+      APP_SIGNING_SECRET: '',
+    } as BrelEnv;
+
+    const misconfiguredLinks = await app.request('/api/links', {}, misconfiguredProdEnv);
+    expect(misconfiguredLinks.status).toBe(503);
+    const misconfiguredPayload = (await misconfiguredLinks.json()) as { code?: string };
+    expect(misconfiguredPayload.code).toBe('AUTH_NOT_CONFIGURED');
+
+    const disabledDevLogin = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@gmail.com' }),
+      },
+      misconfiguredProdEnv,
+    );
+    expect(disabledDevLogin.status).toBe(503);
+
+    // 2. Production with Cloudflare Access configured
+    const teamDomain = 'myteam.cloudflareaccess.com';
+    const aud = 'test-aud-tag-123';
+    const accessEnv = {
+      ...baseEnv,
+      APP_ENV: 'production',
+      CF_ACCESS_TEAM_DOMAIN: teamDomain,
+      CF_ACCESS_AUD: aud,
+      CF_ACCESS_JWKS_JSON: jwksJson,
+    } as BrelEnv;
+
+    const accessModeDevLogin = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@gmail.com' }),
+      },
+      accessEnv,
+    );
+    expect(accessModeDevLogin.status).toBe(403);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const iss = 'https://myteam.cloudflareaccess.com';
+
+    // Missing / malformed / wrong-aud / wrong-iss / expired tokens -> 401
+    expect((await app.request('/api/links', {}, accessEnv)).status).toBe(401);
+    expect(
+      (
+        await app.request(
+          '/api/links',
+          { headers: { 'Cf-Access-Jwt-Assertion': 'not.a.jwt' } },
+          accessEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    const wrongAudJwt = await signJwt({
+      iss,
+      aud: ['wrong-aud'],
+      sub: 'usr-alice',
+      email: 'alice@gmail.com',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 300,
+    });
+    expect(
+      (
+        await app.request(
+          '/api/links',
+          { headers: { 'Cf-Access-Jwt-Assertion': wrongAudJwt } },
+          accessEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    const wrongIssJwt = await signJwt({
+      iss: 'https://evil.cloudflareaccess.com',
+      aud: [aud],
+      sub: 'usr-alice',
+      email: 'alice@gmail.com',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 300,
+    });
+    expect(
+      (
+        await app.request(
+          '/api/links',
+          { headers: { 'Cf-Access-Jwt-Assertion': wrongIssJwt } },
+          accessEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    const expiredJwt = await signJwt({
+      iss,
+      aud: [aud],
+      sub: 'usr-alice',
+      email: 'alice@gmail.com',
+      iat: nowSec - 600,
+      nbf: nowSec - 600,
+      exp: nowSec - 60,
+    });
+    expect(
+      (
+        await app.request(
+          '/api/links',
+          { headers: { 'Cf-Access-Jwt-Assertion': expiredJwt } },
+          accessEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    // 3. Valid Alice and Bob Access JWTs -> isolated workspaces + slug registry + no spoofing
+    const aliceJwt = await signJwt({
+      iss,
+      aud: [aud],
+      sub: 'usr-alice-sub',
+      email: 'alice@gmail.com',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 3600,
+    });
+    const bobJwt = await signJwt({
+      iss,
+      aud: [aud],
+      sub: 'usr-bob-sub',
+      email: 'bob@yahoo.com',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 3600,
+    });
+
+    const aliceMeRes = await app.request(
+      '/api/auth/me',
+      { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } },
+      accessEnv,
+    );
+    expect(aliceMeRes.status).toBe(200);
+    const aliceMe = (await aliceMeRes.json()) as {
+      authenticated: boolean;
+      authMode: string;
+      user: { workspaceSlug: string; email: string } | null;
+    };
+    expect(aliceMe.authenticated).toBe(true);
+    expect(aliceMe.authMode).toBe('cloudflare-access');
+    const aliceExpectedWs = `u-${(await sha256Hex('usr-alice-sub')).slice(0, 16)}`;
+    expect(aliceMe.user?.workspaceSlug).toBe(aliceExpectedWs);
+
+    // Alice creates a link with key 'alice-promo'
+    const aliceCreateRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': aliceJwt,
+        },
+        body: JSON.stringify({
+          key: 'alice-promo',
+          url: 'https://example.com/alice-offer',
+          title: 'Alice Offer',
+        }),
+      },
+      accessEnv,
+    );
+    expect(aliceCreateRes.status).toBe(201);
+
+    // Bob cannot see Alice's link even with ?w= or X-Workspace-Slug spoofing
+    const bobSpoofQueryRes = await app.request(
+      `/api/links?w=${aliceExpectedWs}`,
+      {
+        headers: {
+          'Cf-Access-Jwt-Assertion': bobJwt,
+          'X-Workspace-Slug': aliceExpectedWs,
+        },
+      },
+      accessEnv,
+    );
+    expect(bobSpoofQueryRes.status).toBe(200);
+    const bobLinks = (await bobSpoofQueryRes.json()) as { links: Array<{ key: string }> };
+    expect(bobLinks.links.some((l) => l.key === 'alice-promo')).toBe(false);
+
+    // Bob gets 409 trying to claim Alice's slug
+    const bobConflictRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': bobJwt,
+        },
+        body: JSON.stringify({
+          key: 'alice-promo',
+          url: 'https://evil.example.com/phish',
+        }),
+      },
+      accessEnv,
+    );
+    expect(bobConflictRes.status).toBe(409);
+
+    // Anonymous visitor resolves /r/alice-promo cleanly via __global_registry__
+    const anonRedirectRes = await app.request('/r/alice-promo', {}, accessEnv);
+    expect(anonRedirectRes.status).toBe(302);
+    expect(anonRedirectRes.headers.get('location')).toBe('https://example.com/alice-offer');
+
+    // Dev switch-workspace endpoint is disabled in cloudflare-access mode
+    const switchDisabledRes = await app.request(
+      '/api/auth/switch-workspace',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': bobJwt,
+        },
+        body: JSON.stringify({ workspaceSlug: aliceExpectedWs }),
+      },
+      accessEnv,
+    );
+    expect(switchDisabledRes.status).toBe(403);
+
+    // 4. Cloudflare MCP Server Portal (user Access JWT, no Bearer token needed)
+    const portalCreateRes = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': aliceJwt,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'create_link',
+            arguments: {
+              url: 'https://example.com/portal-created',
+              slug: 'portal-link',
+              title: 'Portal Link',
+            },
+          },
+        }),
+      },
+      accessEnv,
+    );
+    expect(portalCreateRes.status).toBe(200);
+    const portalListRes = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': aliceJwt,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'list_links',
+            arguments: { search: 'portal-link' },
+          },
+        }),
+      },
+      accessEnv,
+    );
+    expect(portalListRes.status).toBe(200);
+    const portalListText = await portalListRes.text();
+    expect(portalListText).toContain('portal-link');
+    expect((await app.request('/r/portal-link', {}, accessEnv)).status).toBe(302);
+
+    // 5. Cloudflare Service Token JWT + header-only Authorization: Bearer on /mcp
+    const aliceKeyRes = await app.request(
+      '/api/agent-keys',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': aliceJwt,
+        },
+        body: JSON.stringify({ name: 'CF Service Agent' }),
+      },
+      accessEnv,
+    );
+    expect(aliceKeyRes.status).toBe(201);
+    const aliceKeyPayload = (await aliceKeyRes.json()) as { token: string };
+
+    const serviceTokenJwt = await signJwt({
+      iss,
+      aud: [aud],
+      common_name: 'brel-agent-service-token',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 3600,
+    });
+
+    // Rejects service token without Bearer header
+    const svcNoBearer = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': serviceTokenJwt,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+      },
+      accessEnv,
+    );
+    expect(svcNoBearer.status).toBe(401);
+
+    // Rejects ?token= query param auth even with service token JWT
+    const svcQueryToken = await app.request(
+      `/mcp?token=${encodeURIComponent(aliceKeyPayload.token)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': serviceTokenJwt,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+      },
+      accessEnv,
+    );
+    expect(svcQueryToken.status).toBe(401);
+
+    // Accepts service token JWT + Authorization: Bearer header
+    const svcValid = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': serviceTokenJwt,
+          Authorization: `Bearer ${aliceKeyPayload.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'list_links', arguments: { search: 'alice-promo' } },
+        }),
+      },
+      accessEnv,
+    );
+    expect(svcValid.status).toBe(200);
+    expect(await svcValid.text()).toContain('alice-promo');
+  });
+
+  it('tracks click-to-purchase via 90-day brel_id cookie, direct checkout, promo code fallback, and Stripe webhooks (pre-tax, renewals, dedup, refunds, disputes)', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const sessionCookie = await loginDevSession(env);
+
+    async function signStripeWebhook(
+      rawBody: string,
+      secret: string,
+      timestamp = Math.floor(Date.now() / 1000),
+    ): Promise<string> {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+      );
+      const buf = await crypto.subtle.sign('HMAC', key, enc.encode(`${timestamp}.${rawBody}`));
+      const v1 = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+      return `t=${timestamp},v1=${v1}`;
+    }
+
+    // 1. First-party /s/analytics.js script (writes brel_id)
+    const scriptRes = await app.request('/s/analytics.js', {}, env);
+    expect(scriptRes.status).toBe(200);
+    expect(scriptRes.headers.get('Content-Type')).toContain('javascript');
+    const scriptBody = await scriptRes.text();
+    expect(scriptBody).toContain('brel_id');
+    expect(scriptBody).toContain('86400');
+    expect(scriptBody).toContain('buy.stripe.com');
+    expect(scriptBody).toContain('stripe-pricing-table');
+
+    // 2. Direct redirect to Stripe Payment Link auto-appends brel_id & client_reference_id
+    const plCreate = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'stripe-buy',
+          url: 'https://buy.stripe.com/test_abc',
+          trackConversion: true,
+        }),
+      },
+      env,
+    );
+    expect(plCreate.status).toBe(201);
+    const plTap = await app.request('/r/stripe-buy', {}, env);
+    expect(plTap.status).toBe(302);
+    const plClickId = plTap.headers.get('X-Click-Id')!;
+    expect(plTap.headers.get('Location')).toContain(`brel_id=${plClickId}`);
+    expect(plTap.headers.get('Location')).toContain(`client_reference_id=brel_id_${plClickId}`);
+    expect(plTap.headers.get('Set-Cookie')).toContain(`brel_id=${plClickId}`);
+    expect(plTap.headers.get('Set-Cookie')).toContain('Max-Age=7776000');
+
+    // 3. Configure Stripe webhook secret & obtain workspace webhook path
+    const whSecret = 'whsec_test_stripe_secret_2026';
+    const cfgSaveRes = await app.request(
+      '/api/integrations/stripe',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ webhookSecret: whSecret, cookieDays: 90 }),
+      },
+      env,
+    );
+    expect(cfgSaveRes.status).toBe(200);
+    const cfgJson = (await cfgSaveRes.json()) as {
+      ok: boolean;
+      config: { webhookToken: string; configured: boolean; webhookUrl: string };
+    };
+    expect(cfgJson.config.configured).toBe(true);
+    const webhookPath = `/webhooks/stripe/${cfgJson.config.webhookToken}`;
+
+    async function postStripeEvent(evt: Record<string, unknown>, overrideSig?: string) {
+      const rawBody = JSON.stringify(evt);
+      const sig = overrideSig ?? (await signStripeWebhook(rawBody, whSecret));
+      return app.request(
+        webhookPath,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Stripe-Signature': sig,
+          },
+          body: rawBody,
+        },
+        env,
+      );
+    }
+
+    // Reject tampered signature & expired timestamp (>300s)
+    const badSigRes = await postStripeEvent(
+      { id: 'evt_bad', type: 'checkout.session.completed', data: { object: {} } },
+      't=1700000000,v1=deadbeef',
+    );
+    expect(badSigRes.status).toBe(401);
+
+    const oldBody = JSON.stringify({ id: 'evt_old', type: 'customer.created', data: { object: {} } });
+    const oldSig = await signStripeWebhook(oldBody, whSecret, Math.floor(Date.now() / 1000) - 600);
+    const staleRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Stripe-Signature': oldSig },
+        body: oldBody,
+      },
+      env,
+    );
+    expect(staleRes.status).toBe(401);
+
+    // 4. Flow 1: Signup -> Subscription -> Cross-Device Renewal (pre-tax & dedup)
+    await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ key: 'saas-plan', url: 'https://saas.example.com', trackConversion: true }),
+      },
+      env,
+    );
+    const saasClickRes = await app.request('/r/saas-plan', {}, env);
+    const saasClickId = saasClickRes.headers.get('X-Click-Id')!;
+
+    const leadTrackRes = await app.request(
+      '/api/track/lead',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          clickId: saasClickId,
+          customerExternalId: 'usr_901',
+          customerEmail: 'buyer@acme.com',
+        }),
+      },
+      env,
+    );
+    expect(leadTrackRes.status).toBe(201);
+
+    const custEvtRes = await postStripeEvent({
+      id: 'evt_str_cust_1',
+      type: 'customer.created',
+      data: {
+        object: {
+          id: 'cus_str_901',
+          object: 'customer',
+          email: 'buyer@acme.com',
+          metadata: { brelCustomerExternalId: 'usr_901' },
+        },
+      },
+    });
+    expect(custEvtRes.status).toBe(200);
+    expect(((await custEvtRes.json()) as { attributed: boolean }).attributed).toBe(true);
+
+    const checkoutSubRes = await postStripeEvent({
+      id: 'evt_str_cs_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_sub_1',
+          object: 'checkout.session',
+          mode: 'subscription',
+          payment_status: 'paid',
+          customer: 'cus_str_901',
+          invoice: 'in_init_1',
+          currency: 'usd',
+          amount_total: 10890,
+          total_details: { amount_tax: 890 },
+          metadata: { brelCustomerExternalId: 'usr_901' },
+        },
+      },
+    });
+    expect(checkoutSubRes.status).toBe(200);
+    expect(((await checkoutSubRes.json()) as { netCents: number }).netCents).toBe(10000);
+
+    // Same initial invoice arriving via invoice.paid must deduplicate & enrich charge ID
+    const initInvDupRes = await postStripeEvent({
+      id: 'evt_str_inv_init_dup',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_init_1',
+          object: 'invoice',
+          customer: 'cus_str_901',
+          charge: 'ch_init_1',
+          payment_intent: 'pi_init_1',
+          amount_paid: 10890,
+          tax: 890,
+          billing_reason: 'subscription_create',
+        },
+      },
+    });
+    expect(initInvDupRes.status).toBe(200);
+    expect(((await initInvDupRes.json()) as { deduplicated: boolean }).deduplicated).toBe(true);
+
+    // Month-2 renewal (NO click cookie, NO metadata — attributes via cus_str_901!)
+    const renewInvRes = await postStripeEvent({
+      id: 'evt_str_inv_renew_2',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_renew_2',
+          object: 'invoice',
+          customer: 'cus_str_901',
+          charge: 'ch_renew_2',
+          payment_intent: 'pi_renew_2',
+          amount_paid: 10890,
+          tax: 890,
+          currency: 'usd',
+          billing_reason: 'subscription_cycle',
+        },
+      },
+    });
+    expect(renewInvRes.status).toBe(200);
+    expect(((await renewInvRes.json()) as { netCents: number }).netCents).toBe(10000);
+
+    // Duplicate Stripe event ID replay is ignored idempotently
+    const replayRes = await postStripeEvent({
+      id: 'evt_str_inv_renew_2',
+      type: 'invoice.paid',
+      data: { object: { id: 'in_renew_2' } },
+    });
+    expect(replayRes.status).toBe(200);
+    expect(((await replayRes.json()) as { duplicate: boolean }).duplicate).toBe(true);
+
+    // 5. Flow 2: Direct-to-Checkout (client_reference_id=brel_id_...)
+    await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ key: 'one-time', url: 'https://shop.example.com', trackConversion: true }),
+      },
+      env,
+    );
+    const directTap = await app.request('/r/one-time', {}, env);
+    const directClickId = directTap.headers.get('X-Click-Id')!;
+
+    const directCheckoutRes = await postStripeEvent({
+      id: 'evt_str_direct_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_direct_1',
+          object: 'checkout.session',
+          mode: 'payment',
+          payment_status: 'paid',
+          client_reference_id: `brel_id_${directClickId}`,
+          payment_intent: 'pi_direct_1',
+          currency: 'usd',
+          amount_total: 5450,
+          total_details: { amount_tax: 450 },
+        },
+      },
+    });
+    expect(directCheckoutRes.status).toBe(200);
+    expect(((await directCheckoutRes.json()) as { netCents: number; slug: string })).toMatchObject({
+      netCents: 5000,
+      slug: 'one-time',
+    });
+
+    // 6. Flow 3: Promo-code fallback (no click cookie or customer external ID)
+    await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'podcast',
+          url: 'https://pod.example.com',
+          promoCode: 'PODCAST20',
+          trackConversion: true,
+        }),
+      },
+      env,
+    );
+    const promoCheckoutRes = await postStripeEvent({
+      id: 'evt_str_promo_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_promo_1',
+          object: 'checkout.session',
+          mode: 'payment',
+          payment_status: 'paid',
+          amount_total: 4000,
+          total_details: {
+            amount_tax: 0,
+            breakdown: {
+              discounts: [{ discount: { promotion_code: { code: 'podcast20' } } }],
+            },
+          },
+        },
+      },
+    });
+    expect(promoCheckoutRes.status).toBe(200);
+    expect(((await promoCheckoutRes.json()) as { netCents: number; slug: string; attributionSource: string })).toMatchObject({
+      netCents: 4000,
+      slug: 'podcast',
+      attributionSource: 'promo_code',
+    });
+
+    // 7. 7-day POST /api/track/sale invoiceId dedup
+    const saleManual1 = await app.request(
+      '/api/track/sale',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ slug: 'podcast', invoiceId: 'inv_manual_7d', amountCents: 1500 }),
+      },
+      env,
+    );
+    expect(saleManual1.status).toBe(201);
+    const saleManual2 = await app.request(
+      '/api/track/sale',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ slug: 'podcast', invoiceId: 'inv_manual_7d', amountCents: 1500 }),
+      },
+      env,
+    );
+    expect(saleManual2.status).toBe(200);
+    expect(((await saleManual2.json()) as { deduplicated: boolean }).deduplicated).toBe(true);
+
+    // 8. Refunds (partial 50% -> full refund on ch_renew_2)
+    const partialRefundRes = await postStripeEvent({
+      id: 'evt_str_ref_part',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_renew_2',
+          object: 'charge',
+          amount: 10890,
+          amount_refunded: 5445,
+          refunded: false,
+        },
+      },
+    });
+    expect(partialRefundRes.status).toBe(200);
+    expect(((await partialRefundRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'partial_refund',
+      effectiveCents: 5000,
+    });
+
+    const fullRefundRes = await postStripeEvent({
+      id: 'evt_str_ref_full',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_renew_2',
+          object: 'charge',
+          amount: 10890,
+          amount_refunded: 10890,
+          refunded: true,
+        },
+      },
+    });
+    expect(fullRefundRes.status).toBe(200);
+    expect(((await fullRefundRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'refunded',
+      effectiveCents: 0,
+    });
+
+    // 9. Disputes (created pauses -> won restores -> lost zeros out)
+    const disputeOpenRes = await postStripeEvent({
+      id: 'evt_str_disp_open',
+      type: 'charge.dispute.created',
+      data: { object: { id: 'dp_1', payment_intent: 'pi_direct_1', status: 'needs_response' } },
+    });
+    expect(disputeOpenRes.status).toBe(200);
+    expect(((await disputeOpenRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'disputed',
+      effectiveCents: 0,
+    });
+
+    const linksDuringDispute = await app.request('/api/links', { headers: { Cookie: sessionCookie } }, env);
+    const oneTimePaused = ((await linksDuringDispute.json()) as { links: Array<{ key: string; sales: number; saleAmountCents: number }> }).links.find(
+      (l) => l.key === 'one-time',
+    )!;
+    expect(oneTimePaused.sales).toBe(0);
+    expect(oneTimePaused.saleAmountCents).toBe(0);
+
+    const disputeWonRes = await postStripeEvent({
+      id: 'evt_str_disp_won',
+      type: 'charge.dispute.closed',
+      data: { object: { id: 'dp_1', payment_intent: 'pi_direct_1', status: 'won' } },
+    });
+    expect(disputeWonRes.status).toBe(200);
+    expect(((await disputeWonRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'dispute_won',
+      effectiveCents: 5000,
+    });
+
+    await postStripeEvent({
+      id: 'evt_str_disp_open_2',
+      type: 'charge.dispute.created',
+      data: { object: { id: 'dp_2', charge: 'ch_init_1', status: 'needs_response' } },
+    });
+    const disputeLostRes = await postStripeEvent({
+      id: 'evt_str_disp_lost_2',
+      type: 'charge.dispute.closed',
+      data: { object: { id: 'dp_2', charge: 'ch_init_1', status: 'lost' } },
+    });
+    expect(disputeLostRes.status).toBe(200);
+    expect(((await disputeLostRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'dispute_lost',
+      effectiveCents: 0,
+    });
+
+    // Final ledger verification
+    const convRes = await app.request(
+      '/api/integrations/stripe/conversions',
+      { headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(convRes.status).toBe(200);
+    const convJson = (await convRes.json()) as {
+      summary: { netRevenueCents: number; activeSales: number; refundedSales: number; disputedSales: number; taxCents: number };
+    };
+    // Active sales remaining: one-time ($50) + podcast ($40 + $15) = $105 (10500 cents); saas-plan had 1 refunded ($100) + 1 dispute_lost ($100)
+    expect(convJson.summary.netRevenueCents).toBe(10500);
+    expect(convJson.summary.activeSales).toBe(3);
+    expect(convJson.summary.refundedSales).toBe(1);
+    expect(convJson.summary.disputedSales).toBe(1);
+  });
+
+  it('tracks Shopify storefront cart sync, Web Pixel checkout, HMAC webhooks (pre-tax, dedup, promo fallback, refunds), and shopify simulation', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const sessionCookie = await loginDevSession(env);
+
+    async function signShopifyWebhook(rawBody: string, secret: string): Promise<string> {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+      );
+      const buf = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
+      return btoa(String.fromCharCode(...new Uint8Array(buf)));
+    }
+
+    // 1. /s/analytics.js includes Shopify cart attribute sync alongside Stripe decoration
+    const scriptRes = await app.request('/s/analytics.js', {}, env);
+    expect(scriptRes.status).toBe(200);
+    const scriptText = await scriptRes.text();
+    expect(scriptText).toContain('cart/update.js');
+    expect(scriptText).toContain('syncShopifyCart');
+
+    // 2. Create Shopify product link with Promo Code fallback
+    const linkRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          key: 'shop-hoodie',
+          url: 'https://coolbrand.myshopify.com/products/hoodie',
+          trackConversion: true,
+          promoCode: 'CREATOR15',
+        }),
+      },
+      env,
+    );
+    expect(linkRes.status).toBe(201);
+
+    const tapRes = await app.request('/r/shop-hoodie', {}, env);
+    expect(tapRes.status).toBe(302);
+    const clickId = tapRes.headers.get('X-Click-Id')!;
+    expect(tapRes.headers.get('Location')).toContain(`brel_id=${clickId}`);
+
+    // 3. Configure Shopify secret + store domain & fetch Custom Web Pixel code
+    const shpSecret = 'shpss_test_secret_2026';
+    const saveCfgRes = await app.request(
+      '/api/integrations/shopify',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({
+          shopDomain: 'coolbrand.myshopify.com',
+          webhookSecret: shpSecret,
+          cookieDays: 90,
+        }),
+      },
+      env,
+    );
+    expect(saveCfgRes.status).toBe(200);
+    const cfgJson = (await saveCfgRes.json()) as {
+      config: {
+        configured: boolean;
+        webhookUrl: string;
+        pixelUrl: string;
+        customPixelCode: string;
+      };
+    };
+    expect(cfgJson.config.configured).toBe(true);
+    expect(cfgJson.config.customPixelCode).toContain('checkout_completed');
+    const webhookPath = new URL(cfgJson.config.webhookUrl).pathname;
+    const pixelPath = new URL(cfgJson.config.pixelUrl).pathname;
+
+    // 4. Pixel CORS preflight succeeds for sandboxed Shopify checkout origin
+    const preflightRes = await app.request(pixelPath, { method: 'OPTIONS' }, env);
+    expect(preflightRes.status).toBe(204);
+    expect(preflightRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    // 5. Sandboxed Web Pixel checkout_started + checkout_completed (strips $12.90 tax off $141.90)
+    const startRes = await app.request(
+      pixelPath,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'checkout_started',
+          clickId,
+          checkoutToken: 'chk_tok_1',
+          email: 'buyer@icloud.com',
+        }),
+      },
+      env,
+    );
+    expect(startRes.status).toBe(200);
+    expect(startRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const compRes = await app.request(
+      pixelPath,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'checkout_completed',
+          clickId,
+          orderId: '5900112233',
+          checkoutToken: 'chk_tok_1',
+          customerExternalId: 'shopify_9001',
+          email: 'buyer@icloud.com',
+          subtotalAmount: '129.00',
+          totalTaxAmount: '12.90',
+          totalAmount: '141.90',
+        }),
+      },
+      env,
+    );
+    expect(compRes.status).toBe(200);
+    expect(((await compRes.json()) as { netCents: number; taxCents: number })).toMatchObject({
+      netCents: 12900,
+      taxCents: 1290,
+    });
+
+    // 6. Reject invalid HMAC on Shopify webhook (401)
+    const badWhRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Hmac-Sha256': 'aW52YWxpZA==',
+        },
+        body: JSON.stringify({ id: 5900112233, subtotal_price: '129.00' }),
+      },
+      env,
+    );
+    expect(badWhRes.status).toBe(401);
+
+    // 7. Signed orders/paid webhook for SAME order deduplicates cleanly with Pixel
+    const dupOrderBody = JSON.stringify({
+      id: 5900112233,
+      financial_status: 'paid',
+      subtotal_price: '129.00',
+      total_tax: '12.90',
+      total_price: '141.90',
+      note_attributes: [{ name: 'brel_id', value: clickId }],
+      customer: { id: 9001, email: 'buyer@icloud.com' },
+    });
+    const dupOrderRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Webhook-Id': 'wh_shp_dup_1',
+          'X-Shopify-Hmac-Sha256': await signShopifyWebhook(dupOrderBody, shpSecret),
+        },
+        body: dupOrderBody,
+      },
+      env,
+    );
+    expect(dupOrderRes.status).toBe(200);
+    expect(((await dupOrderRes.json()) as { deduplicated?: boolean })).toMatchObject({
+      deduplicated: true,
+    });
+
+    // 8. Signed orders/paid webhook via discount_codes promo fallback (no cookie needed)
+    const promoOrderBody = JSON.stringify({
+      id: 5900112299,
+      financial_status: 'paid',
+      currency: 'USD',
+      current_subtotal_price: '80.00',
+      current_total_tax: '8.00',
+      current_total_price: '88.00',
+      discount_codes: [{ code: 'CREATOR15', amount: '12.00' }],
+      customer: { id: 9002, email: 'promo@gmail.com', first_name: 'Sam', last_name: 'Lee' },
+    });
+    const promoOrderRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Webhook-Id': 'wh_shp_promo_1',
+          'X-Shopify-Hmac-Sha256': await signShopifyWebhook(promoOrderBody, shpSecret),
+        },
+        body: promoOrderBody,
+      },
+      env,
+    );
+    expect(promoOrderRes.status).toBe(200);
+    expect(((await promoOrderRes.json()) as { netCents: number; attributionSource: string })).toMatchObject({
+      netCents: 8000,
+      attributionSource: 'promo_code',
+    });
+
+    // 9. Signed refunds/create on first Shopify order adjusts net revenue to $80
+    const refundBody = JSON.stringify({
+      id: 77001,
+      order_id: 5900112233,
+      refund_line_items: [{ subtotal: '129.00' }],
+    });
+    const refundRes = await app.request(
+      webhookPath,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'refunds/create',
+          'X-Shopify-Webhook-Id': 'wh_shp_ref_1',
+          'X-Shopify-Hmac-Sha256': await signShopifyWebhook(refundBody, shpSecret),
+        },
+        body: refundBody,
+      },
+      env,
+    );
+    expect(refundRes.status).toBe(200);
+    expect(((await refundRes.json()) as { status: string; effectiveCents: number })).toMatchObject({
+      status: 'refunded',
+      effectiveCents: 0,
+    });
+
+    // 10. Verify unified ledger reports Shopify pre-tax revenue ($80 net, 1 refunded)
+    const convRes = await app.request('/api/integrations/stripe/conversions', { headers: { Cookie: sessionCookie } }, env);
+    expect(convRes.status).toBe(200);
+    const convJson = (await convRes.json()) as {
+      summary: {
+        netRevenueCents: number;
+        shopifyRevenueCents: number;
+        stripeRevenueCents: number;
+        shopifySales: number;
+        refundedSales: number;
+      };
+    };
+    expect(convJson.summary).toMatchObject({
+      netRevenueCents: 8000,
+      shopifyRevenueCents: 8000,
+      stripeRevenueCents: 0,
+      shopifySales: 1,
+      refundedSales: 1,
+    });
+  });
+
+  it('logs MCP link mutations in agent_activity and supports undo + restore', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const sessionCookie = await loginDevSession(env);
+
+    const keyRes = await app.request(
+      '/api/agent-keys',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ name: 'Claude Desktop' }),
+      },
+      env,
+    );
+    expect(keyRes.status).toBe(201);
+    const { token } = (await keyRes.json()) as { token: string };
+
+    const mcpCreateRes = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'create_link',
+            arguments: {
+              url: 'https://example.com/grinder',
+              slug: 'undo-test',
+              title: 'Grinder Undo Test',
+            },
+          },
+        }),
+      },
+      env,
+    );
+    expect(mcpCreateRes.status).toBe(200);
+
+    const actRes = await app.request('/api/agent-activity', { headers: { Cookie: sessionCookie } }, env);
+    expect(actRes.status).toBe(200);
+    const actJson = (await actRes.json()) as {
+      ok: boolean;
+      activities: Array<{ id: string; actor: string; action: string; slug: string; undone: boolean }>;
+    };
+    expect(actJson.ok).toBe(true);
+    const createdEntry = actJson.activities.find((a) => a.slug === 'undo-test');
+    expect(createdEntry).toBeDefined();
+    expect(createdEntry?.actor).toBe('Claude Desktop');
+    expect(createdEntry?.action).toBe('create_link');
+    expect(createdEntry?.undone).toBe(false);
+
+    // Undo deletes the link
+    const undoRes = await app.request(
+      `/api/agent-activity/${createdEntry!.id}/undo`,
+      { method: 'POST', headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(undoRes.status).toBe(200);
+    const undoJson = (await undoRes.json()) as { activity: { undone: boolean } };
+    expect(undoJson.activity.undone).toBe(true);
+
+    const afterUndoLinks = (await (
+      await app.request('/api/links', { headers: { Cookie: sessionCookie } }, env)
+    ).json()) as { links: Array<{ key: string }> };
+    expect(afterUndoLinks.links.some((l) => l.key === 'undo-test')).toBe(false);
+
+    // Restore brings the link back
+    const restoreRes = await app.request(
+      `/api/agent-activity/${createdEntry!.id}/undo`,
+      { method: 'POST', headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(restoreRes.status).toBe(200);
+    const restoreJson = (await restoreRes.json()) as { activity: { undone: boolean } };
+    expect(restoreJson.activity.undone).toBe(false);
+
+    const afterRestoreLinks = (await (
+      await app.request('/api/links', { headers: { Cookie: sessionCookie } }, env)
+    ).json()) as { links: Array<{ key: string }> };
+    expect(afterRestoreLinks.links.some((l) => l.key === 'undo-test')).toBe(true);
+  });
+
+  it('enforces CSRF Origin rejection, OAuth PKCE S256 state binding, and Shopify OAuth HMAC validation', async () => {
+    const env = {
+      ...createMemoryWorkspaceEnv(),
+      OAUTH_SANDBOX_BASE: 'http://127.0.0.1:12113',
+      SHOPIFY_API_KEY: 'test_key',
+      SHOPIFY_API_SECRET: 'test_secret_xyz',
+    } as BrelEnv;
+    const sessionCookie = await loginDevSession(env, 'sec@gmail.com');
+
+    // Cross-origin CSRF POST must be rejected
+    const csrfRes = await app.request(
+      'https://app.brel.local/api/links',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: sessionCookie,
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ url: 'https://example.com' }),
+      },
+      env,
+    );
+    expect(csrfRes.status).toBe(403);
+    expect(await csrfRes.json()).toMatchObject({ code: 'CSRF_REJECTED' });
+
+    // OAuth start generates S256 PKCE challenge + HttpOnly state cookie
+    const oauthStart = await app.request(
+      'https://app.brel.local/api/auth/oauth/google/start',
+      {},
+      env,
+    );
+    expect(oauthStart.status).toBe(302);
+    const loc = new URL(oauthStart.headers.get('Location')!);
+    expect(loc.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(loc.searchParams.get('code_challenge')?.length).toBeGreaterThan(20);
+    expect(loc.searchParams.get('nonce')?.length).toBeGreaterThan(10);
+    expect(oauthStart.headers.get('Set-Cookie')).toContain('brel_oauth_state=');
+    expect(oauthStart.headers.get('Set-Cookie')).toContain('HttpOnly');
+
+    // OAuth callback with tampered state must fail CSRF guard
+    const tamperedCb = await app.request(
+      `https://app.brel.local/api/auth/oauth/google/callback?code=abc&state=wrong-state`,
+      { headers: { Cookie: (oauthStart.headers.get('Set-Cookie') ?? '').split(';')[0]! } },
+      env,
+    );
+    expect(tamperedCb.status).toBe(302);
+    expect(tamperedCb.headers.get('Location')).toContain('auth_error=');
+
+    // PKCE challenge computation check
+    const ch = await computePkceChallenge('verifier-123');
+    expect(ch).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Shopify OAuth HMAC verifier rejects tampered query params
+    const params = new URLSearchParams({
+      code: 'shp_code_1',
+      shop: 'demo.myshopify.com',
+      state: 'st1',
+      timestamp: '1700000000',
+    });
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode('test_secret_xyz'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const msg = 'code=shp_code_1&shop=demo.myshopify.com&state=st1&timestamp=1700000000';
+    const sig = Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(msg))), (b) => b.toString(16).padStart(2, '0')).join('');
+    params.set('hmac', sig);
+    expect(await verifyShopifyOAuthHmac(params, 'test_secret_xyz')).toBe(true);
+    params.set('shop', 'attacker.myshopify.com');
+    expect(await verifyShopifyOAuthHmac(params, 'test_secret_xyz')).toBe(false);
+
+    // Pre-registration takeover defense: unverified password account without MFA gets password cleared on verified OAuth link
+    const preReg = await app.request(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'victim@gmail.com', password: 'AttackerPassword!123' }),
+      },
+      env,
+    );
+    expect(preReg.status).toBe(201);
+
+    const stub = env.WORKSPACES!.get(env.WORKSPACES!.idFromName('__auth_store__'));
+    const linkRes = await stub.fetch(
+      new Request('https://auth.internal/auth-store/oauth-upsert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Brel-Signing-Secret': env.APP_SIGNING_SECRET! },
+        body: JSON.stringify({
+          provider: 'google',
+          providerSub: 'google-sub-victim',
+          email: 'victim@gmail.com',
+          emailVerified: true,
+          name: 'Real Owner',
+        }),
+        redirect: 'manual',
+      }),
+    );
+    expect(linkRes.status).toBe(200);
+
+    const oldPwdAttempt = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'victim@gmail.com', password: 'AttackerPassword!123' }),
+      },
+      env,
+    );
+    expect(oldPwdAttempt.status).toBe(401);
+  });
+
+  it('supports custom brand domains CRUD, conflict check, Host root/expired redirects, and parent-domain cookie', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const sessionA = await loginDevSession(env, 'brand-a@gmail.com');
+    const sessionB = await loginDevSession(env, 'brand-b@gmail.com');
+
+    // Add domain for workspace A
+    const addRes = await app.request(
+      '/api/domains',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA },
+        body: JSON.stringify({
+          hostname: 'go.vancecoffee.local',
+          rootRedirect: 'https://vancecoffee.com',
+          expiredRedirect: 'https://vancecoffee.com/shop',
+        }),
+      },
+      env,
+    );
+    expect(addRes.status).toBe(201);
+    const { domain } = (await addRes.json()) as { domain: { id: string; hostname: string; status: string; isDefault: boolean } };
+    expect(domain.hostname).toBe('go.vancecoffee.local');
+    expect(domain.isDefault).toBe(true);
+    expect(domain.status).toBe('pending');
+
+    // Cross-workspace conflict rejected with 409
+    const conflictRes = await app.request(
+      '/api/domains',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionB },
+        body: JSON.stringify({ hostname: 'go.vancecoffee.local' }),
+      },
+      env,
+    );
+    expect(conflictRes.status).toBe(409);
+
+    // Verify in dev mode -> active
+    const verifyRes = await app.request(
+      `/api/domains/${domain.id}/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA },
+        body: JSON.stringify({ devVerify: true }),
+      },
+      env,
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as { domain: { status: string } };
+    expect(verifyJson.domain.status).toBe('active');
+
+    // Host header root redirect
+    const rootRes = await app.request(
+      'https://go.vancecoffee.local/',
+      { headers: { Host: 'go.vancecoffee.local' } },
+      env,
+    );
+    expect(rootRes.status).toBe(302);
+    expect(rootRes.headers.get('Location')).toBe('https://vancecoffee.com');
+
+    // Create active & expired links and test custom host routing + parent-domain cookie + expired safety net
+    await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA },
+        body: JSON.stringify({ key: 'brand-live', url: 'https://vancecoffee.com/fall', trackConversion: true }),
+      },
+      env,
+    );
+    await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA },
+        body: JSON.stringify({
+          key: 'brand-old',
+          url: 'https://vancecoffee.com/old',
+          expiresAt: '2020-01-01T00:00:00.000Z',
+        }),
+      },
+      env,
+    );
+
+    const liveRes = await app.request(
+      'https://go.vancecoffee.local/brand-live',
+      { headers: { Host: 'go.vancecoffee.local' } },
+      env,
+    );
+    expect(liveRes.status).toBe(302);
+    expect(liveRes.headers.get('Location')).toContain('https://vancecoffee.com/fall');
+    expect(liveRes.headers.get('Set-Cookie')).toContain('Domain=.vancecoffee.local');
+
+    const expRes = await app.request(
+      'https://go.vancecoffee.local/brand-old',
+      { headers: { Host: 'go.vancecoffee.local' } },
+      env,
+    );
+    expect(expRes.status).toBe(302);
+    expect(expRes.headers.get('Location')).toBe('https://vancecoffee.com/shop');
+  });
+
+  it('persists branded qrStyle and enforces sponsor report privacy, passcode lock, and disabled states', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const session = await loginDevSession(env, 'creator-qr@gmail.com');
+
+    const createRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({
+          key: 'sponsor-vid',
+          url: 'https://vancecoffee.com/grinder',
+          title: 'DF64 Review',
+          trackConversion: true,
+          qrStyle: {
+            fgColor: '#0F5132',
+            bgColor: '#FFFFFF',
+            logoMode: 'initials',
+            logoText: 'VC',
+            layout: 'card',
+            brandTitle: 'Vance Coffee',
+            caption: 'Scan for 15% off',
+          },
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const { link } = (await createRes.json()) as {
+      link: { id: string; qrStyle: { fgColor: string; logoText: string; caption: string } | null };
+    };
+    expect(link.qrStyle).toMatchObject({ fgColor: '#0F5132', logoText: 'VC', caption: 'Scan for 15% off' });
+
+    // Record 1 click and 1 sale on the link
+    const tap = await app.request('/r/sponsor-vid', {}, env);
+    const clickId = tap.headers.get('X-Click-Id')!;
+    await app.request(
+      '/api/track/sale',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ clickId, amount: 12900 }),
+      },
+      env,
+    );
+
+    // Save report: sales OFF, passcode ON
+    const saveRep = await app.request(
+      `/api/links/${link.id}/report`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({
+          enabled: true,
+          brandName: 'Vance Coffee Co.',
+          campaignTitle: 'DF64 Grinder Review',
+          showClicks: true,
+          showSales: false,
+          showOrders: true,
+          passcode: 'GRIND26',
+        }),
+      },
+      env,
+    );
+    expect(saveRep.status).toBe(200);
+    const { report } = (await saveRep.json()) as { report: { token: string; hasPasscode: boolean } };
+    expect(report.hasPasscode).toBe(true);
+
+    // Public GET while locked leaks ZERO totals
+    const lockedRes = await app.request(`/api/public/report/${report.token}`, {}, env);
+    expect(lockedRes.status).toBe(200);
+    const lockedJson = (await lockedRes.json()) as { locked?: boolean; totals?: unknown };
+    expect(lockedJson.locked).toBe(true);
+    expect(lockedJson.totals).toBeUndefined();
+
+    // Wrong passcode -> 401
+    const badUnlock = await app.request(
+      `/api/public/report/${report.token}/unlock`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: 'WRONG' }),
+      },
+      env,
+    );
+    expect(badUnlock.status).toBe(401);
+
+    // Right passcode -> unlocked, clicks=1, orders=1, salesCents=0 (masked!)
+    const goodUnlock = await app.request(
+      `/api/public/report/${report.token}/unlock`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: 'GRIND26' }),
+      },
+      env,
+    );
+    expect(goodUnlock.status).toBe(200);
+    const unlockedJson = (await goodUnlock.json()) as {
+      showSales: boolean;
+      totals: { clicks: number; orders: number; salesCents: number };
+    };
+    expect(unlockedJson.showSales).toBe(false);
+    expect(unlockedJson.totals).toMatchObject({ clicks: 1, orders: 1, salesCents: 0 });
+
+    // Disable report -> returns disabled: true with zero stats
+    await app.request(
+      `/api/links/${link.id}/report`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ enabled: false }),
+      },
+      env,
+    );
+    const disRes = await app.request(`/api/public/report/${report.token}`, {}, env);
+    const disJson = (await disRes.json()) as { disabled?: boolean; totals?: unknown };
+    expect(disJson.disabled).toBe(true);
+    expect(disJson.totals).toBeUndefined();
+  });
+
+  it('routes A/B split tests with sticky cookie, attributes sales to variants, ranks by $/click, and locks winner', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const session = await loginDevSession(env, 'ab-tester@gmail.com');
+
+    const createRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({
+          key: 'fall-ab',
+          url: 'https://vancecoffee.com/single-kit',
+          trackConversion: true,
+          testVariants: [
+            { label: 'Single Kit', url: 'https://vancecoffee.com/single-kit', percentage: 50 },
+            { label: 'Starter Bundle', url: 'https://vancecoffee.com/starter-bundle', percentage: 50 },
+          ],
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const { link } = (await createRes.json()) as { link: { id: string } };
+
+    // First visit gets sticky brel_ab_fall-ab cookie
+    const firstTap = await app.request('/r/fall-ab', {}, env);
+    expect(firstTap.status).toBe(302);
+    const firstLoc = firstTap.headers.get('Location')!;
+    const setCookies = firstTap.headers.getSetCookie
+      ? firstTap.headers.getSetCookie()
+      : (firstTap.headers.get('Set-Cookie') ?? '').split(/,(?=\s*[a-zA-Z0-9_-]+=)/);
+    const abCookie = setCookies.find((c) => c.trim().startsWith('brel_ab_fall-ab='));
+    const ltIdCookie = setCookies.find((c) => c.trim().startsWith('brel_id='));
+    expect(abCookie).toBeTruthy();
+    expect(ltIdCookie).toBeTruthy();
+
+    // Repeat visit with sticky cookie lands on exact same variant URL
+    const abPair = abCookie!.split(';')[0]!.trim();
+    const secondTap = await app.request('/r/fall-ab', { headers: { Cookie: abPair } }, env);
+    expect(secondTap.status).toBe(302);
+    expect(secondTap.headers.get('Location')!.split('?')[0]).toBe(firstLoc.split('?')[0]);
+
+    // Explicitly force variant 1 (Starter Bundle) click and attribute $129 sale
+    const varBTap = await app.request('/r/fall-ab', { headers: { Cookie: 'brel_ab_fall-ab=1' } }, env);
+    const varBClickId = varBTap.headers.get('X-Click-Id')!;
+    expect(varBTap.headers.get('Location')).toContain('starter-bundle');
+
+    const saleRes = await app.request(
+      '/api/track/sale',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ clickId: varBClickId, amount: 12900 }),
+      },
+      env,
+    );
+    expect(saleRes.status).toBe(201);
+
+    // Check ab-stats rolls sale onto variant 1 and ranks it as leadingIndex=1
+    const statsRes = await app.request(`/api/links/${link.id}/ab-stats`, { headers: { Cookie: session } }, env);
+    expect(statsRes.status).toBe(200);
+    const stats = (await statsRes.json()) as {
+      status: string;
+      earlyData: boolean;
+      leadingIndex: number | null;
+      variants: Array<{ index: number; saleAmountCents: number; orders: number; epcCents: number }>;
+    };
+    expect(stats.status).toBe('running');
+    expect(stats.earlyData).toBe(true);
+    expect(stats.leadingIndex).toBe(1);
+    const varB = stats.variants.find((v) => v.index === 1)!;
+    expect(varB.orders).toBe(1);
+    expect(varB.saleAmountCents).toBe(12900);
+    expect(varB.epcCents).toBeGreaterThan(0);
+
+    // Lock Page B (index 1) as winner -> fresh visitors always get starter-bundle (even with cookie=0)
+    const winRes = await app.request(
+      `/api/links/${link.id}/ab-winner`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ winnerIndex: 1 }),
+      },
+      env,
+    );
+    expect(winRes.status).toBe(200);
+
+    const afterWin = await app.request('/r/fall-ab', { headers: { Cookie: 'brel_ab_fall-ab=0' } }, env);
+    expect(afterWin.status).toBe(302);
+    expect(afterWin.headers.get('Location')).toContain('starter-bundle');
+    expect(afterWin.headers.get('X-Route-Reason')).toBe('ab:winner');
+  });
+
+  it('routes 3 hosts cleanly (getbrel.com / brel.cc / BYO), protects /s/analytics.js & /track.js, and enforces 3-tier quotas', async () => {
+    const env: BrelEnv = {
+      ...createMemoryWorkspaceEnv(),
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+      ASSETS: {
+        fetch: async () => new Response('<html><body>Brel SPA</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+      } as unknown as Fetcher,
+    };
+    const session = await loginDevSession(env, 'brel-hosts@gmail.com');
+
+    // Create link + public report + custom domain
+    const linkRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ key: 'launch', url: 'https://example.com/launch', trackConversion: true }),
+      },
+      env,
+    );
+    expect(linkRes.status).toBe(201);
+    const { link } = (await linkRes.json()) as { link: { id: string } };
+
+    const rptRes = await app.request(
+      `/api/links/${link.id}/report`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ enabled: true, brandName: 'Brel Brand', showClicks: true, showSales: false, showOrders: true }),
+      },
+      env,
+    );
+    expect(rptRes.status).toBe(200);
+    const { report } = (await rptRes.json()) as { report: { token: string } };
+
+    // Reserved platform host rejected
+    const reservedRes = await app.request(
+      '/api/domains',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ hostname: 'brel.cc' }),
+      },
+      env,
+    );
+    expect(reservedRes.status).toBe(400);
+    expect(await reservedRes.json()).toMatchObject({ code: 'RESERVED_DOMAIN' });
+
+    const domRes = await app.request(
+      '/api/domains',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        body: JSON.stringify({ hostname: 'go.brand.local' }),
+      },
+      env,
+    );
+    expect(domRes.status).toBe(201);
+
+    // Canonical www redirect & fallback origin guard
+    const wwwRedir = await app.request('/pricing?a=1', { headers: { Host: 'www.getbrel.com' } }, env);
+    expect(wwwRedir.status).toBe(301);
+    expect(wwwRedir.headers.get('Location')).toBe('https://getbrel.com/pricing?a=1');
+
+    const cnameRedir = await app.request('/', { headers: { Host: 'cname.brel.cc' } }, env);
+    expect(cnameRedir.status).toBe(302);
+    expect(cnameRedir.headers.get('Location')).toBe('https://getbrel.com/?ref=cname.brel.cc');
+    expect((await app.request('/api/links', { headers: { Host: 'cname.brel.cc' } }, env)).status).toBe(404);
+
+    // Plane 2: brel.cc root -> 302 getbrel.com, /:slug -> redirect w/ brel_id, /api/* & /mcp -> 404
+    const shortRoot = await app.request('/', { headers: { Host: 'brel.cc' } }, env);
+    expect(shortRoot.status).toBe(302);
+    expect(shortRoot.headers.get('Location')).toBe('https://getbrel.com/?ref=brel.cc');
+
+    const shortTap = await app.request('/launch', { headers: { Host: 'brel.cc' } }, env);
+    expect(shortTap.status).toBe(302);
+    expect(shortTap.headers.get('Location')).toContain('brel_id=');
+
+    expect((await app.request('/api/links', { headers: { Host: 'brel.cc' } }, env)).status).toBe(404);
+    expect((await app.request('/mcp', { method: 'POST', headers: { Host: 'brel.cc' } }, env)).status).toBe(404);
+
+    // Plane 3: go.brand.local /:slug -> first-party cookie, /api/links -> 404, public report JSON -> 200
+    const byoTap = await app.request('/launch', { headers: { Host: 'go.brand.local' } }, env);
+    expect(byoTap.status).toBe(302);
+    expect(byoTap.headers.get('Set-Cookie') ?? '').toContain('Domain=.brand.local');
+    expect((await app.request('/api/links', { headers: { Host: 'go.brand.local' } }, env)).status).toBe(404);
+    expect((await app.request(`/api/public/report/${report.token}`, { headers: { Host: 'go.brand.local' } }, env)).status).toBe(200);
+
+    // Route precedence: /s/analytics.js & /track.js return JS; /s/:token returns SPA HTML
+    const sJs = await app.request('/s/analytics.js', { headers: { Host: 'getbrel.com' } }, env);
+    expect(sJs.status).toBe(200);
+    expect(sJs.headers.get('Content-Type')).toContain('javascript');
+
+    const trackJs = await app.request('/track.js', { headers: { Host: 'getbrel.com' } }, env);
+    expect(trackJs.status).toBe(200);
+    expect(trackJs.headers.get('Content-Type')).toContain('javascript');
+
+    const sReport = await app.request(`/s/${report.token}`, { headers: { Host: 'getbrel.com' } }, env);
+    expect(sReport.status).toBe(200);
+    expect(sReport.headers.get('Content-Type')).toContain('text/html');
+
+    // 3-tier billing defaults & production Free domain quota enforcement
+    const billRes = await app.request('/api/billing/status', { headers: { Cookie: session } }, env);
+    expect(billRes.status).toBe(200);
+    expect(await billRes.json()).toMatchObject({
+      plan: 'free',
+      linkLimit: 25,
+      clickLimit: 1000,
+      domainLimit: 0,
+      revenuePreviewDays: 7,
+    });
+
+    const prodEnv = createMemoryWorkspaceEnv('prod-signing-secret', {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+    const prodSession = await loginDevSession(prodEnv, 'prod-free@gmail.com');
+    const prodDomRes = await app.request(
+      '/api/domains',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: prodSession },
+        body: JSON.stringify({ hostname: 'go.prodcheck.com' }),
+      },
+      prodEnv,
+    );
+    expect(prodDomRes.status).toBe(402);
+    expect(await prodDomRes.json()).toMatchObject({ code: 'PLAN_UPGRADE_REQUIRED' });
+  });
+
+  it('serves /privacy and /terms HTML on app host and redirects them from short host', async () => {
+    const env = createMemoryWorkspaceEnv('prod-signing-secret', {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+
+    const privRes = await app.request('https://getbrel.com/privacy', {}, env);
+    expect(privRes.status).toBe(200);
+    expect(privRes.headers.get('Content-Type')).toContain('text/html');
+    const privHtml = await privRes.text();
+    expect(privHtml).toContain('1001855977');
+    expect(privHtml).toContain('support@getbrel.com');
+    expect(privHtml).toContain('Google API Services User Data Policy');
+
+    const termsRes = await app.request('https://getbrel.com/terms', {}, env);
+    expect(termsRes.status).toBe(200);
+    expect(termsRes.headers.get('Content-Type')).toContain('text/html');
+    const termsHtml = await termsRes.text();
+    expect(termsHtml).toContain('14-day');
+    expect(termsHtml).toContain('support@getbrel.com');
+    expect(termsHtml.toLowerCase()).toContain('phishing');
+
+    const shortPriv = await app.request('https://brel.cc/privacy', {}, env);
+    expect(shortPriv.status).toBe(302);
+    expect(shortPriv.headers.get('Location')).toBe('https://getbrel.com/privacy');
+
+    const shortTerms = await app.request('https://brel.cc/terms', {}, env);
+    expect(shortTerms.status).toBe(302);
+    expect(shortTerms.headers.get('Location')).toBe('https://getbrel.com/terms');
+  });
+});
