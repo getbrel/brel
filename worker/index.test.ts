@@ -2537,6 +2537,9 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     const privHtml = await privRes.text();
     expect(privHtml).toContain('Ontario, Canada');
     expect(privHtml).not.toContain('1001855977');
+    expect(privHtml).toContain('United States');
+    expect(privHtml).toContain('Canada');
+    expect(privHtml).not.toMatch(/Cloudflare|Durable Objects|HMAC|HttpOnly|WebAuthn|brel_id/i);
     expect(privHtml).toContain('support@getbrel.com');
     expect(privHtml).toContain('Google API Services User Data Policy');
 

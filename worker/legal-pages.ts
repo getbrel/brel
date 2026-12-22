@@ -187,77 +187,136 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
 export function renderPrivacyHtml(): string {
   return renderLegalShell(
     'Privacy Policy',
-    'How Brel (getbrel.com and brel.cc) collects, uses, and protects your data.',
+    'How Brel collects, uses, stores, and protects personal information.',
     `
-      <h2>1. Who Operates Brel</h2>
+      <h2>1. Scope &amp; Who We Are</h2>
       <p>
-        Brel (<strong>https://getbrel.com</strong> and <strong>https://brel.cc</strong>) is operated in Ontario, Canada. For privacy questions, data access, or
-        deletion requests, contact <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
+        Brel (<strong>https://getbrel.com</strong> and <strong>https://brel.cc</strong>) is operated in Ontario, Canada.
+        This Privacy Policy explains how Brel collects, uses, stores, and discloses personal information in connection
+        with our websites, accounts, and services. For privacy questions or requests, contact
+        <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
+      </p>
+      <p>
+        When business customers use Brel to measure clicks and attributed sales on their links or online stores, those
+        customers determine what data is collected and control their visitors&apos; and shoppers&apos; information. Brel
+        processes that information on the customer&apos;s behalf as a service provider.
       </p>
 
-      <h2>2. Account &amp; Authentication Data</h2>
-      <p>When you create a Brel account or sign in, we process:</p>
+      <h2>2. Information We Collect</h2>
       <ul>
-        <li>Your name, email address, and OAuth provider identifier (for example, when signing in with Google).</li>
-        <li>Password hashes (never plaintext passwords) if you register with email and password.</li>
-        <li>Optional two-step verification metadata, such as WebAuthn passkey public keys, authenticator enrollment status, and hashed recovery codes.</li>
-        <li>Workspace settings, short links, custom domain configurations, and saved API or Copilot keys.</li>
+        <li>
+          <strong>Account and billing information:</strong> Your name, email address, sign-in credentials, workspace
+          settings, and billing contact details. Payments are processed by our payment processor; Brel does not store
+          full payment card numbers.
+        </li>
+        <li>
+          <strong>Connected platform data:</strong> Links, custom domains, and order or payment records that you choose
+          to connect from e-commerce or payment platforms.
+        </li>
+        <li>
+          <strong>Link and technical information:</strong> When someone visits our website or clicks a Brel link, we
+          collect standard technical details such as timestamp, referring page, destination URL, browser and device
+          category, approximate country or region, and security logs.
+        </li>
       </ul>
 
-      <h2>3. Google User Data &amp; API Services User Data Policy</h2>
+      <h2>3. How We Use Information</h2>
+      <p>We use personal information to:</p>
+      <ul>
+        <li>Provide, operate, and maintain Brel, including link redirects and custom domains.</li>
+        <li>Authenticate accounts, process subscriptions, and provide customer support.</li>
+        <li>Measure link clicks and attribute connected sales for customer workspaces.</li>
+        <li>Detect, prevent, and investigate fraud, spam, abuse, and security incidents.</li>
+        <li>Comply with legal, tax, and accounting obligations.</li>
+      </ul>
+      <p>We do not sell personal information and do not use customer data for third-party advertising.</p>
+
+      <h2>4. Google Sign-In</h2>
       <p>
-        When you choose <strong>Continue with Google</strong>, Brel requests only basic identity scopes
-        (<code>openid</code>, <code>email</code>, and <code>profile</code>) solely to authenticate you, create or
-        locate your Brel workspace, and display your name and email inside the app.
+        When you choose to sign in with Google, Brel receives only your basic account profile (name, email address, and
+        account identifier) to authenticate you and manage your workspace. Brel does not access Gmail, Drive, Calendar,
+        or Contacts, does not sell Google user data, and does not use it for advertising or training AI models.
       </p>
       <p>
-        Brel does <strong>not</strong> access Gmail, Drive, Calendar, or Contacts; does <strong>not</strong> sell
-        Google user data; and does <strong>not</strong> use Google user data for advertising, profiling, or training
-        general-purpose AI models. Brel&apos;s use and transfer of information received from Google APIs adheres to the
+        Brel&apos;s use and transfer of information received from Google APIs adheres to the
         <strong>Google API Services User Data Policy</strong>, including the Limited Use requirements.
       </p>
 
-      <h2>4. Link Telemetry &amp; First-Party Attribution Cookies</h2>
+      <h2>5. Cookies &amp; Measurement</h2>
       <p>
-        When a visitor clicks a Brel short link (on <code>brel.cc</code> or a customer&apos;s connected brand domain),
-        we record operational click metrics including timestamp, referrer URL, destination URL, approximate country or
-        region (derived at the network edge), browser/device category, and an anonymized click identifier.
-      </p>
-      <p>
-        When a merchant explicitly installs Brel&apos;s tracking snippet or connects Shopify or Stripe, a first-party
-        attribution cookie (<code>brel_id</code>, up to 90 days by default and configurable by the merchant) links a
-        visit to resulting leads or purchases. Brel does not place third-party advertising trackers or sell visitor
-        click histories.
+        Brel uses essential cookies for sign-in and account security. When a customer enables conversion tracking on
+        their links or custom domain, Brel uses a first-party measurement cookie to connect a link visit to a purchase
+        on that customer&apos;s store. Customers are responsible for providing any required visitor notices or consent
+        choices on their own websites.
       </p>
 
-      <h2>5. Third-Party Subprocessors</h2>
-      <p>We rely on trusted infrastructure and integration partners to run Brel:</p>
+      <h2>6. How We Share Information</h2>
+      <p>We share personal information only in the following circumstances:</p>
       <ul>
-        <li><strong>Cloudflare</strong> — global edge hosting, Workers, Durable Objects storage, DNS, WAF, and SSL certificate provisioning for custom domains.</li>
-        <li><strong>Stripe</strong> — subscription billing for Brel plans and, when explicitly connected by a merchant, read/webhook attribution of merchant sales. Brel never stores full payment card numbers.</li>
-        <li><strong>Shopify</strong> — merchant store order attribution only when a merchant explicitly installs and authorizes the connection.</li>
+        <li>
+          <strong>Service providers:</strong> Trusted vendors providing cloud hosting, network security, payment
+          processing, and transactional email delivery under confidentiality and data-protection obligations. A current
+          list of sub-processors is available upon request at <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
+        </li>
+        <li>
+          <strong>Customer-authorized integrations:</strong> E-commerce, payment, or workflow platforms that you
+          explicitly connect to your workspace.
+        </li>
+        <li>
+          <strong>Legal and business transfers:</strong> Where required by law, subpoena, or court order; to protect the
+          rights, safety, or integrity of Brel and its users; or in connection with a merger, acquisition, or sale of
+          assets.
+        </li>
       </ul>
 
-      <h2>6. Security</h2>
+      <h2>7. Where We Store Data &amp; International Transfers</h2>
       <p>
-        All traffic to Brel is encrypted via TLS/HTTPS. Incoming billing and store webhooks are verified with HMAC
-        signatures, sessions use <code>HttpOnly</code> and <code>Secure</code> cookies, and accounts support passkey
-        and authenticator-app two-step verification.
+        Brel is operated from <strong>Canada</strong>. Customer account, link, and analytics data is primarily stored
+        and processed in the <strong>United States</strong> and <strong>Canada</strong>, and short-link traffic may be
+        routed through global network locations close to visitors for performance and security.
+      </p>
+      <p>
+        Because information may be stored or processed outside your home jurisdiction (including in the United States),
+        it may be subject to the laws of those jurisdictions and accessible to foreign courts, law enforcement, or
+        national security authorities. We use reputable providers and contractual safeguards to protect personal
+        information across borders.
       </p>
 
-      <h2>7. Data Retention &amp; Deletion Requests (PIPEDA)</h2>
+      <h2>8. Data Retention</h2>
       <p>
-        We retain account data, links, and attribution records while your workspace remains active or as required by
-        tax, accounting, and legal obligations. Consistent with Canada&apos;s Personal Information Protection and
-        Electronic Documents Act (PIPEDA) and applicable privacy laws, you may request a copy, correction, or deletion
-        of your personal data anytime by emailing <a href="mailto:support@getbrel.com">support@getbrel.com</a>. We
-        respond to verified requests within 30 days.
+        We retain personal information while your account is active or as needed to provide the service, resolve
+        disputes, enforce agreements, and satisfy legal, tax, or accounting obligations. Upon account closure or a
+        verified deletion request, Brel deletes or de-identifies personal information within a reasonable period
+        (typically within 30 days), except where retention is required by law.
       </p>
 
-      <h2>8. Changes to This Policy</h2>
+      <h2>9. Security</h2>
       <p>
-        We may update this Privacy Policy as Brel evolves. Material changes will be reflected by updating the effective
-        date at the top of this page.
+        We maintain reasonable administrative, technical, and organizational safeguards designed to protect personal
+        information against unauthorized access, loss, or misuse, including encryption in transit, access controls, and
+        optional two-step verification. No method of internet transmission or electronic storage is completely secure,
+        and we cannot guarantee absolute security.
+      </p>
+
+      <h2>10. Your Privacy Rights</h2>
+      <p>
+        Under Canada&apos;s Personal Information Protection and Electronic Documents Act (PIPEDA) and other applicable
+        privacy laws, you may request access to, correction of, or deletion of personal information we hold about you,
+        withdraw consent where applicable, or raise a concern with your local privacy regulator. To submit a request,
+        email <a href="mailto:support@getbrel.com">support@getbrel.com</a>. We respond to verified requests within 30
+        days.
+      </p>
+      <p>
+        Visitors who clicked a Brel customer&apos;s link should direct privacy inquiries to that business, as Brel
+        processes link and order records on the customer&apos;s behalf.
+      </p>
+
+      <h2>11. Children&apos;s Privacy &amp; Changes</h2>
+      <p>
+        Brel is a business service not directed to individuals under 16, and we do not knowingly collect personal
+        information from children. We may update this Privacy Policy as our services evolve and will update the
+        effective date at the top of this page (and provide additional notice where required by law). Questions?
+        Contact <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
       </p>
     `,
     'privacy',
