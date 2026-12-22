@@ -413,13 +413,15 @@ export function SetupWalkthroughModal({
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void copySiteScript()}
-                >
-                  Copy site script (track.js)
-                </button>
+                {((!shopifyCfg?.accessTokenConfigured && stripeCfg?.apiKeyConfigured) || stripeFirst) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void copySiteScript()}
+                  >
+                    Copy website snippet
+                  </button>
+                )}
                 <a
                   href={`https://brel.cc/${encodeURIComponent(previewSlug)}`}
                   target="_blank"

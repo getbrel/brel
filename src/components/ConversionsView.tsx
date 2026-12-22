@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Check, Copy, CreditCard, ExternalLink, RefreshCw, ShoppingBag, Unlink } from 'lucide-react';
 import {
-  connectShopifyApi,
   connectStripeApi,
   disconnectShopify,
   disconnectStripe,
@@ -9,10 +8,6 @@ import {
   fetchShopifyIntegration,
   fetchStripeIntegration,
   getShopifyOAuthStartUrl,
-  rotateShopifyWebhookUrl,
-  rotateStripeWebhookUrl,
-  saveShopifyIntegration,
-  saveStripeIntegration,
   syncShopifyOrders,
   syncStripeOrders,
   verifySiteScript,
@@ -41,6 +36,8 @@ interface ConversionsViewProps {
   activeTab?: ExtensionTab;
   onChangeTab?: (tab: ExtensionTab) => void;
   mfaVerified?: boolean;
+  shopifyError?: { message: string; ref?: string } | null;
+  onClearShopifyError?: () => void;
   onRequireStepUp?: (reason: string, onComplete?: () => void | Promise<void>) => void;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -57,7 +54,7 @@ function formatMatchSource(src: string): string {
   const s = (src || '').toLowerCase();
   if (s.includes('promo') || s.includes('discount') || s.includes('coupon')) return 'Discount code';
   if (s.includes('lead') || s.includes('customer') || s.includes('sub')) return 'Returning buyer';
-  if (s.includes('click') || s.includes('cookie')) return 'Link click';
+  if (s.includes('click') || s.includes('cookie') || s.includes('pixel')) return 'Link click';
   return src.replace(/_/g, ' ');
 }
 
@@ -65,6 +62,8 @@ export function ConversionsView({
   activeTab,
   onChangeTab,
   mfaVerified = false,
+  shopifyError = null,
+  onClearShopifyError,
   onRequireStepUp,
   onReload,
   onToast,
@@ -81,18 +80,13 @@ export function ConversionsView({
   const [shopifyCfg, setShopifyCfg] = useState<ShopifyIntegrationConfig | null>(null);
 
   const [stripeApiKey, setStripeApiKey] = useState('');
-  const [stripeSecret, setStripeSecret] = useState('');
-  const [registerStripeHook, setRegisterStripeHook] = useState(true);
-
   const [shopDomain, setShopDomain] = useState('');
-  const [shopifyAccessToken, setShopifyAccessToken] = useState('');
-  const [shopifySecret, setShopifySecret] = useState('');
-  const [registerShopifyHooks, setRegisterShopifyHooks] = useState(true);
+  const [shopifySyncError, setShopifySyncError] = useState<{ message: string; ref?: string } | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const [scriptPlatform, setScriptPlatform] = useState<'shopify' | 'webflow' | 'wordpress' | 'custom'>('webflow');
+  const [scriptPlatform, setScriptPlatform] = useState<'webflow' | 'wordpress' | 'custom'>('webflow');
   const [verifyUrl, setVerifyUrl] = useState('');
   const [verifyResult, setVerifyResult] = useState<VerifyScriptResult | null>(null);
   const [verifyingScript, setVerifyingScript] = useState(false);
@@ -115,8 +109,6 @@ export function ConversionsView({
   }, []);
 
   useEffect(() => {
-    if (tab === 'shopify') setScriptPlatform('shopify');
-    else if (tab === 'stripe') setScriptPlatform('webflow');
     setVerifyResult(null);
   }, [tab]);
 
@@ -166,12 +158,10 @@ export function ConversionsView({
     try {
       const updated = await connectStripeApi({
         apiKey: stripeApiKey.trim(),
-        registerWebhook: registerStripeHook,
-        webhookSecret: stripeSecret.trim() || undefined,
+        registerWebhook: true,
       });
       setStripeCfg(updated);
       setStripeApiKey('');
-      setStripeSecret('');
       onToast(`Connected Stripe (${updated.accountName || updated.accountId})`);
     } catch (err) {
       if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
@@ -210,61 +200,19 @@ export function ConversionsView({
     }
   }
 
-  async function handleSaveStripeWebhook(e: FormEvent) {
-    e.preventDefault();
-    setBusy('save-stripe');
-    try {
-      const updated = await saveStripeIntegration({
-        webhookSecret: stripeSecret.trim() || undefined,
-      });
-      setStripeCfg(updated);
-      setStripeSecret('');
-      onToast('Saved Stripe settings');
-    } catch (err) {
-      if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
-        onRequireStepUp('Confirm it’s you before updating Stripe settings.', () => handleSaveStripeWebhook(e));
-        return;
-      }
-      onToast(err instanceof Error ? err.message : 'Could not save Stripe settings');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleConnectShopifyToken(e: FormEvent) {
-    e.preventDefault();
-    if (!shopDomain.trim() || !shopifyAccessToken.trim()) return;
-    setBusy('connect-shopify');
-    try {
-      const updated = await connectShopifyApi({
-        shopDomain: shopDomain.trim(),
-        accessToken: shopifyAccessToken.trim(),
-        webhookSecret: shopifySecret.trim() || undefined,
-        registerWebhooks: registerShopifyHooks,
-      });
-      setShopifyCfg(updated);
-      setShopifyAccessToken('');
-      setShopifySecret('');
-      onToast(`Connected Shopify (${updated.shopName || updated.shopDomain})`);
-    } catch (err) {
-      if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
-        onRequireStepUp('Confirm it’s you before connecting Shopify.', () => handleConnectShopifyToken(e));
-        return;
-      }
-      onToast(err instanceof Error ? err.message : 'Shopify connection failed');
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function handleSyncShopify() {
     setBusy('sync-shopify');
+    setShopifySyncError(null);
     try {
       const res = await syncShopifyOrders();
       await Promise.all([loadAll(), onReload()]);
       onToast(res.imported > 0 ? `Found ${res.imported} new Shopify sale(s)!` : 'Shopify is up to date — no new sales yet.');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Shopify sync failed');
+      const e = err as Error & { ref?: string };
+      setShopifySyncError({
+        message: e.message || "We couldn't check for new Shopify orders right now. Try reconnecting your store or check the troubleshooting guide.",
+        ref: e.ref,
+      });
     } finally {
       setBusy(null);
     }
@@ -275,27 +223,11 @@ export function ConversionsView({
     try {
       const updated = await disconnectShopify();
       setShopifyCfg(updated);
+      setShopifySyncError(null);
+      onClearShopifyError?.();
       onToast('Shopify disconnected');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not disconnect Shopify');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleSaveShopifySettings(e: FormEvent) {
-    e.preventDefault();
-    setBusy('save-shopify');
-    try {
-      const updated = await saveShopifyIntegration({
-        shopDomain: shopDomain.trim() || undefined,
-        webhookSecret: shopifySecret.trim() || undefined,
-      });
-      setShopifyCfg(updated);
-      setShopifySecret('');
-      onToast('Saved Shopify settings');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not save Shopify settings');
     } finally {
       setBusy(null);
     }
@@ -305,7 +237,7 @@ export function ConversionsView({
 
   const shopifyConnectBox = (
     <div className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
-      <label className="field-label" htmlFor="shopify-oauth-domain-input">
+      <label className="field-label" htmlFor="shopify-oauth-domain-input" style={{ marginBottom: 0 }}>
         Your Shopify store address
       </label>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -339,6 +271,9 @@ export function ConversionsView({
           <ExternalLink size={14} /> Connect Shopify
         </a>
       </div>
+      <span style={{ fontSize: 12, color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+        Enter your .myshopify.com address (found in Shopify Admin → Settings → Domains). We&apos;ll take you to Shopify to approve the connection.
+      </span>
     </div>
   );
 
@@ -394,27 +329,24 @@ export function ConversionsView({
     origin.includes('localhost') || origin.includes('127.0.0.1') ? `${origin}/track.js` : 'https://getbrel.com/track.js';
   const scriptSnippet = `<script defer src="${scriptTagUrl}"></script>`;
 
-  const platformHelp: Record<'shopify' | 'webflow' | 'wordpress' | 'custom', string> = {
-    shopify: 'In Shopify Admin go to Online Store → Themes → Edit code → theme.liquid, paste right before </head>, then Save.',
+  const platformHelp: Record<'webflow' | 'wordpress' | 'custom', string> = {
     webflow: 'Webflow: Site Settings → Custom Code → Head Code. Framer: Site Settings → General → Custom Code → Start of <head>.',
     wordpress: 'WordPress: install WPCode (or Header/Footer plugin) and paste in Head. Squarespace: Settings → Developer Tools → Code Injection → Header.',
-    custom: 'Paste in index.html <head>. For server-side Stripe Checkout Sessions, pass client_reference_id: window.brel?.getClientReferenceId().',
+    custom: 'Paste this line inside your website header. If you build your own checkout page, pass the visitor reference when creating the Stripe session.',
   };
 
-  function renderSiteScriptCard(context: 'shopify' | 'stripe') {
+  function renderStripeSiteCard() {
     return (
-      <div id={`site-script-card-${context}`} className="surface-card-tight" style={{ display: 'grid', gap: 12 }}>
+      <div id="site-script-card-stripe" className="surface-card-tight" style={{ display: 'grid', gap: 12 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
             <div className="field-label" style={{ marginBottom: 0 }}>
-              Sending shoppers to your own website first?
+              Sending visitors to your own website before Stripe?
             </div>
             <span className="pill-neutral">Optional</span>
           </div>
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-            {context === 'stripe'
-              ? 'Skip this if you link straight to buy.stripe.com or use backup discount codes. Only needed if your short link lands on your own website first.'
-              : 'Connecting with the Brel Shopify app installs automatic checkout tracking in 1 click (no theme code). If you connected manually with a Custom App token instead, paste this 1 line in <head>.'}
+            Skip this if you link straight to buy.stripe.com or use backup discount codes. Only needed if your short link lands on your own website first.
           </p>
         </div>
 
@@ -425,18 +357,17 @@ export function ConversionsView({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void copy(`script-${context}`, scriptSnippet, 'Copied site script')}
+            onClick={() => void copy('script-stripe', scriptSnippet, 'Copied website snippet')}
           >
-            {copiedId === `script-${context}` ? <Check size={14} /> : <Copy size={14} />} Copy
+            {copiedId === 'script-stripe' ? <Check size={14} /> : <Copy size={14} />} Copy
           </button>
         </div>
 
         <div className="chip-row" role="group" aria-label="Website platform instructions">
           {([
-            { id: 'shopify', label: 'Shopify' },
             { id: 'webflow', label: 'Webflow / Framer' },
             { id: 'wordpress', label: 'WordPress / Squarespace' },
-            { id: 'custom', label: 'Custom / React' },
+            { id: 'custom', label: 'Custom website' },
           ] as const).map((plat) => (
             <button
               key={plat.id}
@@ -455,20 +386,20 @@ export function ConversionsView({
 
         <form onSubmit={(e) => void handleVerifyScript(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <input
-            id={`verify-script-input-${context}`}
+            id="verify-script-input-stripe"
             className="input"
             style={{ flex: '1 1 220px', minHeight: 36, fontSize: 13 }}
             value={verifyUrl}
             onChange={(e) => setVerifyUrl(e.target.value)}
-            placeholder="https://yourstore.com"
+            placeholder="https://yoursite.com"
           />
           <button
-            id={`verify-script-btn-${context}`}
+            id="verify-script-btn-stripe"
             type="submit"
             className="btn btn-primary btn-sm"
             disabled={verifyingScript || !verifyUrl.trim()}
           >
-            {verifyingScript ? 'Checking…' : 'Verify Script'}
+            {verifyingScript ? 'Checking…' : 'Check Website'}
           </button>
         </form>
 
@@ -701,163 +632,135 @@ export function ConversionsView({
         </div>
       )}
 
-      {tab === 'shopify' && (
-        <div className="surface-card" style={{ display: 'grid', gap: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
-            <div>
-              <strong style={{ fontSize: 16 }}>Connect Shopify</strong>
-              <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--ink-secondary)' }}>
-                Link your Shopify store in one click so Brel counts orders and refunds automatically.
-              </p>
+      {tab === 'shopify' && (() => {
+        const activeError = shopifyError || shopifySyncError;
+        const trackingComplete = Boolean(shopifyCfg?.webPixelId) && (shopifyCfg?.webhookErrors?.length ?? 0) === 0;
+        const showPartialWarning = Boolean(shopifyCfg?.accessTokenConfigured && !trackingComplete);
+        return (
+          <div className="surface-card" style={{ display: 'grid', gap: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong style={{ fontSize: 16 }}>Connect Shopify</strong>
+                <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--ink-secondary)' }}>
+                  Connect your Shopify store so Brel automatically matches orders and refunds to the links that drove them.
+                </p>
+              </div>
+              {shopifyCfg?.accessTokenConfigured && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => void handleSyncShopify()}
+                  >
+                    <RefreshCw size={14} /> Check for New Sales
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => void handleDisconnectShopify()}
+                  >
+                    <Unlink size={14} /> Disconnect
+                  </button>
+                </div>
+              )}
             </div>
-            {shopifyCfg?.accessTokenConfigured && (
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={busy !== null}
-                  onClick={() => void handleSyncShopify()}
-                >
-                  <RefreshCw size={14} /> Check for New Sales
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={busy !== null}
-                  onClick={() => void handleDisconnectShopify()}
-                >
-                  <Unlink size={14} /> Disconnect
-                </button>
+
+            {activeError && (
+              <div
+                id="shopify-error-banner"
+                role="alert"
+                style={{
+                  background: 'var(--danger-bg)',
+                  border: '1px solid var(--danger-line)',
+                  borderRadius: 'var(--r-md)',
+                  padding: '12px 14px',
+                  display: 'grid',
+                  gap: 6,
+                  fontSize: 13,
+                  color: 'var(--danger-ink)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                  <strong>{activeError.message}</strong>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ color: 'var(--danger-ink)', padding: '2px 8px', minHeight: 'auto' }}
+                    onClick={() => {
+                      setShopifySyncError(null);
+                      onClearShopifyError?.();
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                  <a href="/help/shopify" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--danger-ink)', fontWeight: 600 }}>
+                    Read the Shopify troubleshooting guide
+                  </a>
+                  {activeError.ref && (
+                    <span className="mono" style={{ fontSize: 11.5 }}>Reference: {activeError.ref}</span>
+                  )}
+                  <span>
+                    Or email <a href="mailto:support@getbrel.com" style={{ color: 'var(--danger-ink)' }}>support@getbrel.com</a>
+                  </span>
+                </div>
               </div>
             )}
-          </div>
 
-          {shopifyCfg?.accessTokenConfigured && (
-            <div className="sandbox-preview" style={{ background: 'var(--emerald-bg)', borderColor: 'var(--emerald-line)' }}>
-              <div style={{ fontSize: 13 }}>
-                <strong style={{ color: 'var(--emerald-ink)' }}>
-                  Connected to {shopifyCfg.shopName || shopifyCfg.shopDomain}
-                </strong>
-                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  {shopifyCfg.shopDomain} · {shopifyCfg.webPixelId ? '1-click Web Pixel active · Automatic order updates on' : 'Automatic order updates on'}
+            {shopifyCfg?.accessTokenConfigured && (
+              <div className="sandbox-preview" style={{ background: 'var(--emerald-bg)', borderColor: 'var(--emerald-line)' }}>
+                <div style={{ fontSize: 13 }}>
+                  <strong style={{ color: 'var(--emerald-ink)' }}>
+                    Connected to {shopifyCfg.shopName || shopifyCfg.shopDomain}
+                  </strong>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    {shopifyCfg.shopDomain} · {trackingComplete ? 'Automatic order and refund tracking is active' : 'Connected — automatic tracking needs attention'}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {shopifyCfg?.accessTokenConfigured ? (
-            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
-                Switch connected Shopify store
-              </summary>
-              <div style={{ marginTop: 10 }}>{shopifyConnectBox}</div>
-            </details>
-          ) : (
-            shopifyConnectBox
-          )}
+            {showPartialWarning && (
+              <div
+                id="shopify-partial-warning"
+                role="status"
+                style={{
+                  background: 'var(--amber-bg)',
+                  border: '1px solid var(--amber-line)',
+                  borderRadius: 'var(--r-md)',
+                  padding: '12px 14px',
+                  display: 'grid',
+                  gap: 4,
+                  fontSize: 13,
+                  color: 'var(--amber-ink)',
+                }}
+              >
+                <strong>Finish setting up automatic order tracking</strong>
+                <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                  Your store is connected, but automatic tracking didn&apos;t finish turning on. Reconnect your store below to retry, or{' '}
+                  <a href="/help/shopify" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--amber-ink)', fontWeight: 600 }}>
+                    read the Shopify troubleshooting guide
+                  </a>.
+                </span>
+              </div>
+            )}
 
-          {shopifyCfg?.webPixelId ? (
-            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
-                Optional fallback: manual theme script
-              </summary>
-              <div style={{ marginTop: 10 }}>{renderSiteScriptCard('shopify')}</div>
-            </details>
-          ) : (
-            renderSiteScriptCard('shopify')
-          )}
-
-          <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
-              Manual / developer setup
-            </summary>
-            <div style={{ marginTop: 12, display: 'grid', gap: 14 }}>
-              <form onSubmit={handleConnectShopifyToken} className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
-                <strong style={{ fontSize: 13.5, color: 'var(--ink)' }}>Connect with a Custom App token</strong>
-                <div className="form-2col">
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="shopify-domain-input">Store domain</label>
-                    <input
-                      id="shopify-domain-input"
-                      className="input mono"
-                      value={shopDomain}
-                      onChange={(e) => setShopDomain(e.target.value)}
-                      placeholder="your-store.myshopify.com"
-                      required
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="shopify-token-input">Admin access token</label>
-                    <input
-                      id="shopify-token-input"
-                      className="input mono"
-                      type="password"
-                      value={shopifyAccessToken}
-                      onChange={(e) => setShopifyAccessToken(e.target.value)}
-                      placeholder="shpat_…"
-                      required
-                    />
-                  </div>
-                </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                  <input
-                    type="checkbox"
-                    checked={registerShopifyHooks}
-                    onChange={(e) => setRegisterShopifyHooks(e.target.checked)}
-                  />
-                  Auto-register order &amp; refund updates
-                </label>
-                <button type="submit" className="btn btn-secondary btn-sm" style={{ justifySelf: 'start' }} disabled={busy !== null}>
-                  {busy === 'connect-shopify' ? 'Connecting…' : 'Connect Token'}
-                </button>
-              </form>
-
-              <form onSubmit={handleSaveShopifySettings} style={{ display: 'grid', gap: 10 }}>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="shopify-secret-input">Signing secret</label>
-                  <input
-                    id="shopify-secret-input"
-                    className="input mono"
-                    type="password"
-                    value={shopifySecret}
-                    onChange={(e) => setShopifySecret(e.target.value)}
-                    placeholder={shopifyCfg?.secretPrefix ? `Configured (${shopifyCfg.secretPrefix})` : 'Paste secret'}
-                  />
-                </div>
-                {shopifyCfg?.webhookUrl && (
-                  <div className="sandbox-preview">
-                    <code data-clarity-mask="true" className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
-                      {shopifyCfg.webhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void copy('shp-wh', shopifyCfg.webhookUrl, 'Copied callback URL')}
-                    >
-                      {copiedId === 'shp-wh' ? <Check size={14} /> : <Copy size={14} />} Copy
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={async () => {
-                        const updated = await rotateShopifyWebhookUrl();
-                        setShopifyCfg(updated);
-                        onToast('Rotated callback URL');
-                      }}
-                    >
-                      Rotate
-                    </button>
-                  </div>
-                )}
-                {shopifyCfg?.customPixelCode && <pre>{shopifyCfg.customPixelCode}</pre>}
-                <button type="submit" className="btn btn-secondary btn-sm" style={{ justifySelf: 'start' }} disabled={busy !== null}>
-                  Save Secret
-                </button>
-              </form>
-            </div>
-          </details>
-        </div>
-      )}
+            {shopifyCfg?.accessTokenConfigured ? (
+              <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
+                  Connect a different Shopify store
+                </summary>
+                <div style={{ marginTop: 10 }}>{shopifyConnectBox}</div>
+              </details>
+            ) : (
+              shopifyConnectBox
+            )}
+          </div>
+        );
+      })()}
 
       {tab === 'stripe' && (
         <div className="surface-card" style={{ display: 'grid', gap: 16 }}>
@@ -918,66 +821,7 @@ export function ConversionsView({
             stripeConnectForm
           )}
 
-          {renderSiteScriptCard('stripe')}
-
-          <form onSubmit={handleSaveStripeWebhook} style={{ display: 'grid', gap: 10 }}>
-            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
-                Manual / developer setup
-              </summary>
-              <div style={{ marginTop: 10, display: 'grid', gap: 10 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                  <input
-                    type="checkbox"
-                    checked={registerStripeHook}
-                    onChange={(e) => setRegisterStripeHook(e.target.checked)}
-                  />
-                  Automatically listen for Stripe sales, renewals, and refunds
-                </label>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="stripe-secret-input">
-                    Signing secret
-                  </label>
-                  <input
-                    id="stripe-secret-input"
-                    className="input mono"
-                    type="password"
-                    value={stripeSecret}
-                    onChange={(e) => setStripeSecret(e.target.value)}
-                    placeholder={stripeCfg?.secretPrefix ? `Configured (${stripeCfg.secretPrefix})` : 'Paste signing secret'}
-                  />
-                </div>
-                {stripeCfg?.webhookUrl && (
-                  <div className="sandbox-preview">
-                    <code data-clarity-mask="true" className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
-                      {stripeCfg.webhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void copy('str-wh', stripeCfg.webhookUrl, 'Copied callback URL')}
-                    >
-                      {copiedId === 'str-wh' ? <Check size={14} /> : <Copy size={14} />} Copy
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={async () => {
-                        const updated = await rotateStripeWebhookUrl();
-                        setStripeCfg(updated);
-                        onToast('Rotated callback URL');
-                      }}
-                    >
-                      Rotate
-                    </button>
-                  </div>
-                )}
-                <button type="submit" className="btn btn-secondary btn-sm" style={{ justifySelf: 'start' }} disabled={busy !== null}>
-                  Save Secret
-                </button>
-              </div>
-            </details>
-          </form>
+          {renderStripeSiteCard()}
         </div>
       )}
     </div>

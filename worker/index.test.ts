@@ -3389,4 +3389,48 @@ describe('Brel Worker & SQLite Durable Object API', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('serves plain-English /help/shopify KB and logs structured errors with SHP- ref on invalid Shopify domain', async () => {
+    const env = createMemoryWorkspaceEnv('test-shopify-help-secret', {
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+      SHOPIFY_API_KEY: 'shp_key_test',
+      SHOPIFY_API_SECRET: 'shp_secret_test',
+    });
+
+    const helpRes = await app.request('https://getbrel.com/help/shopify', undefined, env);
+    expect(helpRes.status).toBe(200);
+    const helpHtml = await helpRes.text();
+    expect(helpHtml).toContain('.myshopify.com');
+    expect(helpHtml).toContain('Troubleshooting your Shopify connection');
+    expect(helpHtml.toLowerCase()).not.toContain('1-click');
+    expect(helpHtml.toLowerCase()).not.toContain('web pixel');
+    expect(helpHtml.toLowerCase()).not.toContain('webhook');
+    expect(helpHtml.toLowerCase()).not.toContain('oauth');
+
+    const cookie = await loginDevSession(env, 'help-owner@getbrel.com');
+
+    const origError = console.error;
+    const capturedLogs: string[] = [];
+    console.error = (...args: unknown[]) => {
+      capturedLogs.push(args.map((a) => String(a)).join(' '));
+    };
+    try {
+      const startRes = await app.request(
+        'https://getbrel.com/api/integrations/shopify/oauth/start?shop=not-a-shopify-domain.com',
+        { headers: { Cookie: cookie }, redirect: 'manual' },
+        env,
+      );
+      expect(startRes.status).toBe(302);
+      const loc = startRes.headers.get('location') ?? '';
+      const locUrl = new URL(loc, 'https://getbrel.com');
+      expect(locUrl.searchParams.get('tab')).toBe('conversions');
+      expect(locUrl.searchParams.get('shopify_error')).toContain('.myshopify.com');
+      const ref = locUrl.searchParams.get('shopify_ref') ?? '';
+      expect(ref).toMatch(/^SHP-[A-Z0-9]+$/);
+      expect(capturedLogs.some((l) => l.includes('oauth_start_invalid_shop') && l.includes(ref))).toBe(true);
+    } finally {
+      console.error = origError;
+    }
+  });
 });

@@ -101,6 +101,7 @@ function AuthenticatedApp() {
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [stepUpRequest, setStepUpRequest] = useState<StepUpRequest | null>(null);
   const [extensionsTab, setExtensionsTab] = useState<'overview' | 'stripe' | 'shopify'>('overview');
+  const [shopifyError, setShopifyError] = useState<{ message: string; ref?: string } | null>(null);
   const [walkthroughDismissed, setWalkthroughDismissed] = useState(() => {
     try {
       return window.localStorage.getItem('brel_walkthrough_dismissed') === '1';
@@ -198,12 +199,13 @@ function AuthenticatedApp() {
     if (tab === 'conversions') {
       setActivePage('conversions');
       if (shopifyOk === 'connected') {
+        setShopifyError(null);
         setExtensionsTab('shopify');
         showToast('Shopify store connected!');
         window.history.replaceState({}, '', '/');
       } else if (shopifyErr) {
+        setShopifyError({ message: shopifyErr, ref: params.get('shopify_ref') || undefined });
         setExtensionsTab('shopify');
-        showToast(shopifyErr);
         window.history.replaceState({}, '', '/');
       }
     } else if (tab === 'billing') {
@@ -466,6 +468,8 @@ function AuthenticatedApp() {
               activeTab={extensionsTab}
               onChangeTab={setExtensionsTab}
               mfaVerified={user.mfaVerified}
+              shopifyError={shopifyError}
+              onClearShopifyError={() => setShopifyError(null)}
               onRequireStepUp={requestStepUp}
               onReload={loadWorkspaceData}
               onToast={showToast}

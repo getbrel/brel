@@ -7,7 +7,7 @@ const BREL_WORDMARK_SVG = `<svg width="54" height="26" viewBox="0 0 384 184" fil
   </g>
 </svg>`;
 
-function renderLegalShell(title: string, subtitle: string, bodyHtml: string, active: 'privacy' | 'terms'): string {
+function renderLegalShell(title: string, subtitle: string, bodyHtml: string, active: 'privacy' | 'terms' | 'help'): string {
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -163,7 +163,7 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
         <a class="back" href="/">&larr; Back to Brel</a>
       </header>
 
-      <div class="eyebrow"><span class="dot"></span>Effective December 21, 2026</div>
+      <div class="eyebrow"><span class="dot"></span>${active === 'help' ? 'Shopify Help' : 'Effective December 21, 2026'}</div>
       <h1>${title}</h1>
       <p class="meta">${subtitle}</p>
 
@@ -176,6 +176,7 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
         <nav aria-label="Legal and support">
           <a href="/terms" class="${active === 'terms' ? 'active' : ''}">Terms</a>
           <a href="/privacy" class="${active === 'privacy' ? 'active' : ''}">Privacy</a>
+          <a href="/help/shopify" class="${active === 'help' ? 'active' : ''}">Shopify Help</a>
           <a href="mailto:support@getbrel.com">support@getbrel.com</a>
         </nav>
       </footer>
@@ -426,5 +427,57 @@ export function renderTermsHtml(): string {
       </p>
     `,
     'terms',
+  );
+}
+
+export function renderShopifyHelpHtml(): string {
+  return renderLegalShell(
+    'Troubleshooting your Shopify connection',
+    'Quick checks for store owners if connecting Shopify or tracking orders did not finish.',
+    `
+      <h2>1. Use your .myshopify.com store address</h2>
+      <p>
+        Enter your store&apos;s built-in Shopify address ending in <code>.myshopify.com</code> rather than your
+        custom storefront domain (for example, <code>your-store.myshopify.com</code> instead of
+        <code>yourstore.com</code>). You can find it in Shopify Admin under <strong>Settings → Domains</strong>.
+      </p>
+
+      <h2>2. Sign in as the Store Owner or staff with Apps access</h2>
+      <p>
+        Shopify only lets the Store Owner, or a staff account with permission to manage apps, approve a new connection.
+        If Shopify shows a permission error or won&apos;t let you finish installing, ask the Store Owner to complete
+        the connection.
+      </p>
+
+      <h2>3. If your sign-in timed out or was cancelled</h2>
+      <p>
+        For security, Shopify sign-in sessions expire after a few minutes. If you closed the window, waited too long,
+        or clicked cancel, return to <strong>Sales → Shopify</strong> in Brel and click
+        <strong>Connect Shopify</strong> to start again.
+      </p>
+
+      <h2>4. Why a test order might not appear right away</h2>
+      <ul>
+        <li>
+          <strong>Storefront password:</strong> If your store is still password-protected, unlock the storefront first
+          before clicking your Brel link so the visit passes through cleanly.
+        </li>
+        <li>
+          <strong>Browser ad blockers:</strong> Privacy or ad-blocking extensions can stop test visits from reporting.
+          Try your test order in a regular or private window with extensions turned off.
+        </li>
+        <li>
+          <strong>Pull in recent orders:</strong> After completing an order, click
+          <strong>Check for New Sales</strong> on the Shopify tab to check immediately.
+        </li>
+      </ul>
+
+      <h2>5. Still need help?</h2>
+      <p>
+        Email <a href="mailto:support@getbrel.com">support@getbrel.com</a> with your store name and the reference code
+        shown in Brel (for example, <code>SHP-ABC123</code>), and we&apos;ll look into it right away.
+      </p>
+    `,
+    'help',
   );
 }

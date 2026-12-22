@@ -188,14 +188,17 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     ok?: boolean;
     code?: string;
     message?: string;
+    ref?: string;
   };
   if (!res.ok) {
     const err = new Error(data.message || `Request failed (${res.status})`) as Error & {
       status?: number;
       code?: string;
+      ref?: string;
     };
     err.status = res.status;
     err.code = data.code;
+    err.ref = data.ref;
     throw err;
   }
   return data;

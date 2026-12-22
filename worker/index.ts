@@ -31,7 +31,7 @@ import {
 } from './cf-access.js';
 import { isEmailTransportConfigured, sendSignInCodeEmail } from './email.js';
 import { getMcpDiscoveryInfo, handleMcpRequest } from './mcp.js';
-import { renderPrivacyHtml, renderTermsHtml } from './legal-pages.js';
+import { renderPrivacyHtml, renderShopifyHelpHtml, renderTermsHtml } from './legal-pages.js';
 import {
   buildOAuthAuthorizeUrl,
   exchangeOAuthCode,
@@ -2952,25 +2952,69 @@ app.put('/api/integrations/shopify', async (c) => {
   return c.json({ ok: true, config: enrichShopifyConfig(readExternalOrigin(c.req.raw), payload.config) });
 });
 
+function logShopifyDevError(
+  stage: string,
+  details: {
+    workspace?: string;
+    shopDomain?: string;
+    detail: string;
+    webhookErrors?: string[];
+    webPixelMissing?: boolean;
+  },
+): string {
+  const ref = `SHP-${randomBase64Url(6).replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'ERR001'}`;
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      component: 'shopify_integration',
+      ref,
+      stage,
+      workspace: details.workspace || '',
+      shopDomain: details.shopDomain || '',
+      detail: details.detail,
+      webhookErrors: details.webhookErrors,
+      webPixelMissing: details.webPixelMissing,
+      ts: new Date().toISOString(),
+    }),
+  );
+  return ref;
+}
+
 app.get('/api/integrations/shopify/oauth/start', async (c) => {
   const auth = await requireStepUpSession(c.req.raw, c.env);
   if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
   if (!isShopifyOAuthConfigured(c.env)) {
-    return c.redirect('/?tab=conversions&shopify_error=' + encodeURIComponent('Shopify OAuth app credentials are not configured on this server.'));
-  }
-  const secret = readSigningSecret(c.env);
-  if (!secret) return c.json({ ok: false, message: 'Signing secret missing.' }, 503);
-
-  const allowSandbox = isShopifySandboxEnabled(c.env);
-  const shopDomain = validateShopDomain(c.req.query('shop') ?? '', allowSandbox);
-  if (!shopDomain) {
+    const ref = logShopifyDevError('oauth_start_unconfigured', {
+      workspace: ws,
+      detail: 'Missing SHOPIFY_API_KEY/SHOPIFY_API_SECRET credentials on server.',
+    });
     return c.redirect(
-      '/?tab=conversions&shopify_error=' +
-        encodeURIComponent('Enter a valid Shopify domain (e.g. your-store.myshopify.com).'),
+      `/?tab=conversions&shopify_error=${encodeURIComponent('Shopify connections are temporarily unavailable. Please try again shortly or contact support.')}&shopify_ref=${encodeURIComponent(ref)}`,
     );
   }
+  const secret = readSigningSecret(c.env);
+  if (!secret) {
+    const ref = logShopifyDevError('oauth_start_no_signing_secret', {
+      workspace: ws,
+      detail: 'Signing secret missing.',
+    });
+    return c.json({ ok: false, message: 'Shopify connections are temporarily unavailable.', ref }, 503);
+  }
 
-  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const allowSandbox = isShopifySandboxEnabled(c.env);
+  const rawShopInput = c.req.query('shop') ?? '';
+  const shopDomain = validateShopDomain(rawShopInput, allowSandbox);
+  if (!shopDomain) {
+    const ref = logShopifyDevError('oauth_start_invalid_shop', {
+      workspace: ws,
+      shopDomain: rawShopInput.slice(0, 120),
+      detail: 'Invalid Shopify domain entered.',
+    });
+    return c.redirect(
+      `/?tab=conversions&shopify_error=${encodeURIComponent('Enter your Shopify store address ending in .myshopify.com (for example, your-store.myshopify.com).')}&shopify_ref=${encodeURIComponent(ref)}`,
+    );
+  }
   const state = randomBase64Url(24);
   const origin = readExternalOrigin(c.req.raw);
   const redirectUri = `${origin}/api/integrations/shopify/oauth/callback`;
@@ -3008,18 +3052,35 @@ app.get('/api/integrations/shopify/oauth/start', async (c) => {
 
 app.get('/api/integrations/shopify/oauth/callback', async (c) => {
   const clearCookie = buildCookieHeader(SHOPIFY_STATE_COOKIE, '', 0, isHttpsRequest(c.req.raw));
-  const fail = (msg: string) =>
-    new Response(null, {
+  const fail = (
+    userMessage: string,
+    stage: string,
+    devDetail: string,
+    meta?: { workspace?: string; shopDomain?: string },
+  ) => {
+    const ref = logShopifyDevError(stage, {
+      workspace: meta?.workspace,
+      shopDomain: meta?.shopDomain,
+      detail: devDetail,
+    });
+    return new Response(null, {
       status: 302,
       headers: {
-        Location: `/?tab=conversions&shopify_error=${encodeURIComponent(msg)}`,
+        Location: `/?tab=conversions&shopify_error=${encodeURIComponent(userMessage)}&shopify_ref=${encodeURIComponent(ref)}`,
         'Set-Cookie': clearCookie,
         'Cache-Control': 'no-store',
       },
     });
+  };
 
   const secret = readSigningSecret(c.env);
-  if (!secret) return fail('Signing secret missing.');
+  if (!secret) {
+    return fail(
+      'Shopify connections are temporarily unavailable. Please try again shortly or contact support.',
+      'oauth_callback_no_signing_secret',
+      'Signing secret missing.',
+    );
+  }
 
   const url = new URL(c.req.url);
   const code = url.searchParams.get('code') ?? '';
@@ -3029,29 +3090,60 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
   const shopDomain = validateShopDomain(rawShop, allowSandbox);
 
   if (!code || !state || !shopDomain) {
-    return fail('Invalid Shopify OAuth callback parameters.');
+    return fail(
+      'Your Shopify sign-in expired or was cancelled. Click Connect Shopify to try again.',
+      'oauth_callback_invalid_params',
+      `Invalid callback params (hasCode=${Boolean(code)}, hasState=${Boolean(state)}, shopValid=${Boolean(shopDomain)}).`,
+      { shopDomain: rawShop.slice(0, 120) },
+    );
   }
 
   const cookies = parseCookies(c.req.header('Cookie') ?? null);
   const stateCookieOk = await verifyStateCookie(secret, cookies[SHOPIFY_STATE_COOKIE], state);
-  if (!stateCookieOk) return fail('Shopify OAuth state mismatch (possible CSRF).');
+  if (!stateCookieOk) {
+    return fail(
+      'Your Shopify sign-in expired or was cancelled. Click Connect Shopify to try again.',
+      'oauth_callback_state_mismatch',
+      'Shopify state cookie mismatch.',
+      { shopDomain },
+    );
+  }
 
   const { clientId, clientSecret } = getShopifyOAuthCreds(c.env);
   const hmacOk = await verifyShopifyOAuthHmac(url.searchParams, clientSecret);
-  if (!hmacOk) return fail('Shopify OAuth HMAC verification failed.');
+  if (!hmacOk) {
+    return fail(
+      "We couldn't verify the response from Shopify. Please try connecting your store again.",
+      'oauth_callback_hmac_failed',
+      'Shopify HMAC verification failed.',
+      { shopDomain },
+    );
+  }
 
   const chRes = await authStoreFetch(c.env, '/auth-store/challenges/consume', {
     method: 'POST',
     body: JSON.stringify({ id: state, kind: 'shopify_oauth' }),
   });
-  if (!chRes.ok) return fail('Shopify OAuth session expired or already used.');
+  if (!chRes.ok) {
+    return fail(
+      'Your Shopify sign-in expired or was cancelled. Click Connect Shopify to try again.',
+      'oauth_callback_challenge_expired',
+      'Shopify OAuth challenge expired or already used.',
+      { shopDomain },
+    );
+  }
 
   const chData = (await chRes.json()) as {
     payload?: { workspaceSlug?: string; shopDomain?: string };
   };
   const ws = sanitizeWorkspaceSlug(chData.payload?.workspaceSlug ?? '');
   if (!ws || chData.payload?.shopDomain !== shopDomain) {
-    return fail('Shopify store domain did not match OAuth request.');
+    return fail(
+      "We couldn't verify the response from Shopify. Please try connecting your store again.",
+      'oauth_callback_shop_mismatch',
+      `Store domain mismatch (expected=${chData.payload?.shopDomain ?? ''}, got=${shopDomain}).`,
+      { workspace: ws, shopDomain },
+    );
   }
 
   try {
@@ -3097,6 +3189,16 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
       }),
     });
 
+    if (!webPixelId || webhookErrors.length > 0) {
+      logShopifyDevError('oauth_callback_partial_setup', {
+        workspace: ws,
+        shopDomain,
+        detail: 'Store connected with incomplete automatic tracking setup.',
+        webhookErrors,
+        webPixelMissing: !webPixelId,
+      });
+    }
+
     return new Response(null, {
       status: 302,
       headers: {
@@ -3106,7 +3208,12 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
       },
     });
   } catch (err) {
-    return fail(err instanceof Error ? err.message : 'Shopify OAuth connection failed.');
+    return fail(
+      "We couldn't finish connecting your Shopify store. Please try again, or check the Shopify troubleshooting guide.",
+      'oauth_callback_exception',
+      err instanceof Error ? err.message : String(err),
+      { workspace: ws, shopDomain },
+    );
   }
 });
 
@@ -3245,7 +3352,19 @@ app.post('/api/integrations/shopify/sync', async (c) => {
       body: JSON.stringify({ orders }),
     });
   } catch (err) {
-    return c.json({ ok: false, message: err instanceof Error ? err.message : 'Shopify sync failed.' }, 502);
+    const ref = logShopifyDevError('sync_orders', {
+      workspace: ws,
+      shopDomain,
+      detail: err instanceof Error ? err.message : String(err),
+    });
+    return c.json(
+      {
+        ok: false,
+        message: "We couldn't check for new Shopify orders right now. Try reconnecting your store or check the troubleshooting guide.",
+        ref,
+      },
+      502,
+    );
   }
 });
 
@@ -3633,6 +3752,8 @@ app.get('/privacy', () => serveLegalPage(renderPrivacyHtml()));
 app.get('/privacy/', () => serveLegalPage(renderPrivacyHtml()));
 app.get('/terms', () => serveLegalPage(renderTermsHtml()));
 app.get('/terms/', () => serveLegalPage(renderTermsHtml()));
+app.get('/help/shopify', () => serveLegalPage(renderShopifyHelpHtml()));
+app.get('/help/shopify/', () => serveLegalPage(renderShopifyHelpHtml()));
 
 // Registered after /s/analytics.js so the script never collides with /s/:token reports
 app.get('/s/:token', async (c) => serveSpaIndex(c.env, c.req.raw));
