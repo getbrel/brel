@@ -33,8 +33,7 @@ npm run verify:pwa
 
 `wrangler.jsonc` stays portable and free of deployment-specific domains or zone IDs. Configure the GitHub `production` environment with:
 
-- **Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
-- **Variables:** `APP_HOST`, `SHORT_HOST`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CF_SAAS_ZONE_ID`, `PRODUCTION_ROUTES_JSON` (JSON array of Wrangler route objects)
+- **Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `APP_HOST`, `SHORT_HOST`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CF_SAAS_ZONE_ID`, `TURNSTILE_SITE_KEY`, `PRODUCTION_ROUTES_JSON` (JSON array of Wrangler route objects; stored as environment secrets so public Actions logs automatically mask every value)
 
 At deploy time, `scripts/deploy-production.mjs` merges those variables into a temporary `wrangler.deploy.tmp.json` (gitignored and removed immediately after deploy) while preserving `env.production.durable_objects`.
 

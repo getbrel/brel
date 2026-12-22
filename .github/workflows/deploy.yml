@@ -26,20 +26,13 @@ jobs:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           EVENT_NAME: ${{ github.event_name }}
-          APP_HOST: ${{ vars.APP_HOST }}
-          SHORT_HOST: ${{ vars.SHORT_HOST }}
-          CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
-          CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
-          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
-          PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
+          APP_HOST: ${{ secrets.APP_HOST }}
+          SHORT_HOST: ${{ secrets.SHORT_HOST }}
+          CUSTOM_DOMAIN_CNAME_TARGET: ${{ secrets.CUSTOM_DOMAIN_CNAME_TARGET }}
+          CF_SAAS_ZONE_ID: ${{ secrets.CF_SAAS_ZONE_ID }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          PRODUCTION_ROUTES_JSON: ${{ secrets.PRODUCTION_ROUTES_JSON }}
         run: |
-          for val in "$CF_SAAS_ZONE_ID" "$TURNSTILE_SITE_KEY" "$CUSTOM_DOMAIN_CNAME_TARGET" "$APP_HOST" "$SHORT_HOST" "$PRODUCTION_ROUTES_JSON"; do
-            if [[ -n "$val" ]]; then
-              while IFS= read -r line; do
-                [[ -n "$line" ]] && echo "::add-mask::$line"
-              done <<< "$val"
-            fi
-          done
           if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT" ]]; then
             echo "### Cloudflare deploy secrets not configured in \`production\` environment." >> "$GITHUB_STEP_SUMMARY"
             if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -97,12 +90,12 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          APP_HOST: ${{ vars.APP_HOST }}
-          SHORT_HOST: ${{ vars.SHORT_HOST }}
-          CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
-          CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
-          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
-          PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
+          APP_HOST: ${{ secrets.APP_HOST }}
+          SHORT_HOST: ${{ secrets.SHORT_HOST }}
+          CUSTOM_DOMAIN_CNAME_TARGET: ${{ secrets.CUSTOM_DOMAIN_CNAME_TARGET }}
+          CF_SAAS_ZONE_ID: ${{ secrets.CF_SAAS_ZONE_ID }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          PRODUCTION_ROUTES_JSON: ${{ secrets.PRODUCTION_ROUTES_JSON }}
           REQUIRE_FULL_PROD_VARS: '1'
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/deploy-production.mjs
