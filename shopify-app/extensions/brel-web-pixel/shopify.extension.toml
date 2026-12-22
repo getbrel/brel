@@ -1,3 +1,4 @@
+api_version = "2025-10"
 type = "web_pixel_extension"
 name = "brel-web-pixel"
 runtime_context = "strict"

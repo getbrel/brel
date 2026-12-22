@@ -5,7 +5,8 @@ application_url = "https://getbrel.com"
 embedded = false
 
 [access_scopes]
-scopes = "read_orders,read_customers,write_webhooks,write_pixels,read_customer_events"
+scopes = "read_orders,read_customers,write_pixels,read_customer_events"
+use_legacy_install_flow = true
 
 [auth]
 redirect_urls = ["https://getbrel.com/api/integrations/shopify/oauth/callback"]

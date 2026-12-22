@@ -9,6 +9,9 @@ dist/
 !.env.example
 *.secrets.tmp.json
 wrangler.deploy.tmp.json
+.shopify/
+shopify.app.*.toml
+shopify-app/package-lock.json
 
 .DS_Store
 Thumbs.db

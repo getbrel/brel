@@ -1,0 +1,14 @@
+{
+  "name": "brel-shopify-app",
+  "private": true,
+  "scripts": {
+    "config:link": "shopify app config link",
+    "deploy": "shopify app deploy"
+  },
+  "devDependencies": {
+    "@shopify/cli": "^3.75.0"
+  },
+  "dependencies": {
+    "@shopify/web-pixels-extension": "^0.1.0"
+  }
+}

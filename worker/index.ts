@@ -2989,7 +2989,7 @@ app.get('/api/integrations/shopify/oauth/start', async (c) => {
   const authUrl = buildShopifyOAuthAuthorizeUrl({
     publicBase: resolveShopifyPublicBase(c.env, shopDomain),
     clientId,
-    scopes: 'read_orders,read_customers,write_webhooks,write_pixels,read_customer_events',
+    scopes: 'read_orders,read_customers,write_pixels,read_customer_events',
     redirectUri,
     state,
   });
