@@ -12,4 +12,4 @@ use_legacy_install_flow = true
 redirect_urls = ["https://getbrel.com/api/integrations/shopify/oauth/callback"]
 
 [webhooks]
-api_version = "2025-10"
+api_version = "2026-10"

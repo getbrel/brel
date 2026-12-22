@@ -2,6 +2,7 @@ api_version = "2025-10"
 type = "web_pixel_extension"
 name = "brel-web-pixel"
 runtime_context = "strict"
+uid = "1868f918-ea15-d4d7-2def-9b5f6e8fff38405e51a1"
 
 [settings]
 type = "object"

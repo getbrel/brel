@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, isCurrentSecretVersion } from './auth-crypto.ts';
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
-import { registerShopifyWebPixel, verifyShopifyOAuthHmac } from './shopify-api.ts';
+import { registerShopifyWebhooks, registerShopifyWebPixel, shopifyGraphql, verifyShopifyOAuthHmac } from './shopify-api.ts';
 import { verifyStripeAccount } from './stripe-api.ts';
 import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
 
@@ -3087,6 +3087,69 @@ describe('Brel Worker & SQLite Durable Object API', () => {
         cookieDays: 90,
       });
       expect(deniedId).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('shopifyGraphql handles string, object, and array errors and registerShopifyWebhooks uses uri on 2026-10', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. String errors (HTTP 404)
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ errors: 'Not Found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      await expect(shopifyGraphql('https://demo.myshopify.com', 'shpat_test', '{ shop { name } }')).rejects.toThrow(
+        /404.*Not Found/,
+      );
+
+      // 2. Object errors (HTTP 401)
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ errors: { base: ['Invalid token'] } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      await expect(shopifyGraphql('https://demo.myshopify.com', 'shpat_test', '{ shop { name } }')).rejects.toThrow(
+        /401.*Invalid token/,
+      );
+
+      // 3. Array errors (HTTP 200)
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ errors: [{ message: 'Access denied' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      await expect(shopifyGraphql('https://demo.myshopify.com', 'shpat_test', '{ shop { name } }')).rejects.toThrow(
+        /200.*Access denied/,
+      );
+
+      // 4. registerShopifyWebhooks posts webhookSubscription.uri to 2026-10
+      const requests: Array<{ url: string; body: { variables?: Record<string, unknown> } }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({
+          url: String(input),
+          body: JSON.parse(String(init?.body ?? '{}')) as { variables?: Record<string, unknown> },
+        });
+        return new Response(
+          JSON.stringify({
+            data: {
+              webhookSubscriptionCreate: {
+                webhookSubscription: { id: 'gid://shopify/WebhookSubscription/1', topic: 'ORDERS_CREATE' },
+                userErrors: [],
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const callbackUrl = 'https://getbrel.com/webhooks/shopify/shpw_test';
+      const registered = await registerShopifyWebhooks('https://demo.myshopify.com', 'shpat_test', callbackUrl);
+      expect(registered).toEqual(['orders/create', 'orders/paid', 'refunds/create']);
+      expect(requests[0]?.url).toBe('https://demo.myshopify.com/admin/api/2026-10/graphql.json');
+      expect(requests[0]?.body.variables?.webhookSubscription).toEqual({ uri: callbackUrl, format: 'JSON' });
     } finally {
       globalThis.fetch = origFetch;
     }

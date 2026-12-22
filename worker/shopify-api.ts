@@ -2,7 +2,7 @@ import { isProductionEnv } from './cf-access.js';
 import { timingSafeEqualHex } from './utils.js';
 import type { BrelEnv } from './workspace-do.js';
 
-const SHOPIFY_API_VERSION = '2025-10';
+const SHOPIFY_API_VERSION = '2026-10';
 const REAL_SHOP_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 const SANDBOX_SHOP_RE = /^(localhost(:\d+)?|127\.0\.0\.1(:\d+)?|sandbox(-store)?\.myshopify\.com|[a-z0-9-]+\.myshopify\.local)$/;
 
@@ -152,13 +152,31 @@ export async function shopifyGraphql<T>(
     },
     body: JSON.stringify({ query, variables }),
   });
-  const json = (await res.json().catch(() => ({}))) as {
-    data?: T;
-    errors?: Array<{ message?: string }>;
-  };
-  if (!res.ok || (Array.isArray(json.errors) && json.errors.length > 0)) {
-    const msg = json.errors?.map((e) => e.message).filter(Boolean).join('; ');
-    throw new Error(msg || `Shopify GraphQL API error (${res.status})`);
+  const rawText = await res.text();
+  let json: { data?: T; errors?: unknown } = {};
+  try {
+    json = rawText ? (JSON.parse(rawText) as { data?: T; errors?: unknown }) : {};
+  } catch {
+    json = {};
+  }
+  const hasErrors = Array.isArray(json.errors)
+    ? json.errors.length > 0
+    : Boolean(json.errors);
+  if (!res.ok || hasErrors) {
+    let msg = '';
+    if (Array.isArray(json.errors)) {
+      msg = json.errors
+        .map((e) => (typeof e === 'string' ? e : (e as { message?: string })?.message || ''))
+        .filter(Boolean)
+        .join('; ');
+    } else if (typeof json.errors === 'string') {
+      msg = json.errors;
+    } else if (json.errors && typeof json.errors === 'object') {
+      msg = JSON.stringify(json.errors);
+    } else if (!res.ok && rawText.trim()) {
+      msg = rawText.trim().slice(0, 200);
+    }
+    throw new Error(msg ? `Shopify API (${res.status}): ${msg}` : `Shopify GraphQL API error (${res.status})`);
   }
   if (!json.data) {
     throw new Error('Shopify GraphQL returned empty data.');
@@ -201,13 +219,13 @@ export async function registerShopifyWebhooks(
       }>(
         apiBase,
         accessToken,
-        `mutation CreateHook($topic: WebhookSubscriptionTopic!, $callbackUrl: URL!) {
-          webhookSubscriptionCreate(topic: $topic, webhookSubscription: { callbackUrl: $callbackUrl, format: JSON }) {
+        `mutation CreateHook($topic: WebhookSubscriptionTopic!, $webhookSubscription: WebhookSubscriptionInput!) {
+          webhookSubscriptionCreate(topic: $topic, webhookSubscription: $webhookSubscription) {
             webhookSubscription { id topic }
             userErrors { field message }
           }
         }`,
-        { topic, callbackUrl },
+        { topic, webhookSubscription: { uri: callbackUrl, format: 'JSON' } },
       );
       if (data.webhookSubscriptionCreate?.webhookSubscription?.id) {
         registered.push(topic.toLowerCase().replace('_', '/'));
