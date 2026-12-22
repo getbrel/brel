@@ -3,12 +3,14 @@ import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, i
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
 import {
   exchangeShopifyAccessToken,
+  fetchRecentShopifyOrders,
   refreshShopifyAccessToken,
   registerShopifyWebhooks,
   registerShopifyWebPixel,
   shopifyGraphql,
   verifyShopifyOAuthHmac,
 } from './shopify-api.ts';
+import { buildShopifyCustomPixelScript } from './shopify.ts';
 import { verifyStripeAccount } from './stripe-api.ts';
 import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
 
@@ -3328,6 +3330,61 @@ describe('Brel Worker & SQLite Durable Object API', () => {
         }),
       );
       expect(tokAfterDel.status).toBe(404);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('requests Level 1 customer data only (no email, firstName, or lastName) in Shopify order sync and pixel scripts', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      let capturedQuery = '';
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+        capturedQuery = body.query ?? '';
+        return new Response(
+          JSON.stringify({
+            data: {
+              orders: {
+                edges: [
+                  {
+                    node: {
+                      id: 'gid://shopify/Order/555',
+                      legacyResourceId: '555',
+                      name: '#1001',
+                      currencyCode: 'USD',
+                      taxesIncluded: false,
+                      discountCodes: ['VIP10'],
+                      customAttributes: [{ key: 'brel_id', value: 'clk_abc123' }],
+                      customer: { id: 'gid://shopify/Customer/999' },
+                      subtotalPriceSet: { shopMoney: { amount: '100.00', currencyCode: 'USD' } },
+                      totalTaxSet: { shopMoney: { amount: '8.00', currencyCode: 'USD' } },
+                      totalPriceSet: { shopMoney: { amount: '108.00', currencyCode: 'USD' } },
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const orders = await fetchRecentShopifyOrders('https://demo.myshopify.com', 'shpat_test', 10);
+      expect(capturedQuery).toContain('customer { id }');
+      expect(capturedQuery).not.toMatch(/\b(email|firstName|lastName)\b/);
+      expect(orders).toHaveLength(1);
+      expect(orders[0]).not.toHaveProperty('email');
+      expect(orders[0]?.customer).toEqual({ id: '999' });
+
+      const customPixel = buildShopifyCustomPixelScript({
+        origin: 'https://getbrel.com',
+        pixelToken: 'shpp_test',
+        cookieDays: 90,
+      });
+      expect(customPixel).not.toContain('checkout.email');
+      expect(customPixel).not.toContain('checkout?.email');
+      expect(customPixel).toContain('checkout.order?.customer?.id');
     } finally {
       globalThis.fetch = origFetch;
     }

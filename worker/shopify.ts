@@ -327,7 +327,6 @@ analytics.subscribe('checkout_started', async (event) => {
         eventType: 'checkout_started',
         clickId,
         checkoutToken: checkout?.token || '',
-        email: checkout?.email || '',
         url: event.context.document.location.href,
       }),
       keepalive: true,
@@ -346,7 +345,7 @@ analytics.subscribe('checkout_completed', async (event) => {
       ? checkout.discountApplications.map((d) => d?.title).filter(Boolean)
       : [];
 
-    if (!clickId && !discountCodes.length && !checkout.email) return;
+    if (!clickId && !discountCodes.length && !checkout.order?.customer?.id) return;
 
     fetch(BREL_PIXEL_URL, {
       method: 'POST',
@@ -357,7 +356,6 @@ analytics.subscribe('checkout_completed', async (event) => {
         orderId: checkout.order?.id || checkout.token || event.id,
         checkoutToken: checkout.token || '',
         customerExternalId: checkout.order?.customer?.id ? \`shopify_\${checkout.order.customer.id}\` : '',
-        email: checkout.email || '',
         currency: checkout.currencyCode || checkout.totalPrice?.currencyCode || 'USD',
         subtotalAmount: checkout.subtotalPrice?.amount || checkout.totalPrice?.amount || '0',
         totalTaxAmount: checkout.totalTax?.amount || '0',

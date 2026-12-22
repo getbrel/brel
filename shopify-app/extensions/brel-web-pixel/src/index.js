@@ -64,7 +64,6 @@ register(({ analytics, browser, settings }) => {
           eventType: 'checkout_started',
           clickId,
           checkoutToken: checkout?.token || '',
-          email: checkout?.email || '',
           url: event.context.document.location.href,
         }),
         keepalive: true,
@@ -87,7 +86,7 @@ register(({ analytics, browser, settings }) => {
         ? checkout.discountApplications.map((d) => d?.title).filter(Boolean)
         : [];
 
-      if (!clickId && !discountCodes.length && !checkout.email) return;
+      if (!clickId && !discountCodes.length && !checkout.order?.customer?.id) return;
 
       fetch(pixelUrl, {
         method: 'POST',
@@ -98,7 +97,6 @@ register(({ analytics, browser, settings }) => {
           orderId: checkout.order?.id || checkout.token || event.id,
           checkoutToken: checkout.token || '',
           customerExternalId: checkout.order?.customer?.id ? `shopify_${checkout.order.customer.id}` : '',
-          email: checkout.email || '',
           currency: checkout.currencyCode || checkout.totalPrice?.currencyCode || 'USD',
           subtotalAmount: checkout.subtotalPrice?.amount || checkout.totalPrice?.amount || '0',
           totalTaxAmount: checkout.totalTax?.amount || '0',

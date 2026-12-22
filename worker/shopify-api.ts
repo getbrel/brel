@@ -324,12 +324,11 @@ interface ShopifyOrderEdge {
     legacyResourceId?: string;
     name?: string;
     createdAt?: string;
-    email?: string;
     currencyCode?: string;
     taxesIncluded?: boolean;
     discountCodes?: string[];
     customAttributes?: Array<{ key?: string; value?: string }>;
-    customer?: { id?: string; email?: string; firstName?: string; lastName?: string };
+    customer?: { id?: string };
     subtotalPriceSet?: { shopMoney?: { amount?: string; currencyCode?: string } };
     totalTaxSet?: { shopMoney?: { amount?: string; currencyCode?: string } };
     totalPriceSet?: { shopMoney?: { amount?: string; currencyCode?: string } };
@@ -339,7 +338,7 @@ interface ShopifyOrderEdge {
 
 /**
  * Queries recent Shopify orders via GraphQL Admin API and normalizes them into
- * the standard Shopify webhook order payload shape.
+ * the standard Shopify webhook order payload shape (Level 1 only — no customer PII).
  */
 export async function fetchRecentShopifyOrders(
   apiBase: string,
@@ -357,12 +356,11 @@ export async function fetchRecentShopifyOrders(
             legacyResourceId
             name
             createdAt
-            email
             currencyCode
             taxesIncluded
             discountCodes
             customAttributes { key value }
-            customer { id email firstName lastName }
+            customer { id }
             subtotalPriceSet { shopMoney { amount currencyCode } }
             totalTaxSet { shopMoney { amount currencyCode } }
             totalPriceSet { shopMoney { amount currencyCode } }
@@ -384,7 +382,6 @@ export async function fetchRecentShopifyOrders(
       return {
         id: numericOrderId,
         order_number: n.name || numericOrderId,
-        email: n.email || n.customer?.email || '',
         currency: n.currencyCode || n.totalPriceSet?.shopMoney?.currencyCode || 'USD',
         taxes_included: Boolean(n.taxesIncluded),
         subtotal_price: n.subtotalPriceSet?.shopMoney?.amount ?? '0',
@@ -400,9 +397,6 @@ export async function fetchRecentShopifyOrders(
         customer: n.customer
           ? {
               id: numericCustId,
-              email: n.customer.email ?? n.email ?? '',
-              first_name: n.customer.firstName ?? '',
-              last_name: n.customer.lastName ?? '',
             }
           : null,
       };
