@@ -219,7 +219,7 @@ function sanitizeQrStyle(input: unknown): QrStyleConfig | null {
     fgColor: sanitizeHexColor(rec.fgColor, '#141413'),
     bgColor: sanitizeHexColor(rec.bgColor, '#FFFFFF'),
     logoMode,
-    logoText: (typeof rec.logoText === 'string' ? rec.logoText.trim().slice(0, 4) : 'LT') || 'LT',
+    logoText: (typeof rec.logoText === 'string' ? rec.logoText.trim().slice(0, 4) : 'br') || 'br',
     layout,
     brandTitle: typeof rec.brandTitle === 'string' ? rec.brandTitle.trim().slice(0, 48) : '',
     caption: typeof rec.caption === 'string' ? rec.caption.trim().slice(0, 80) : 'Scan to shop',

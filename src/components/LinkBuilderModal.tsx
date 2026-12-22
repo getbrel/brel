@@ -4,6 +4,7 @@ import { renderSVG } from 'uqr';
 import {
   createLink,
   fetchMetatags,
+  formatShortLinkDisplay,
   updateLink,
   type FolderRecord,
   type LinkInputPayload,
@@ -21,6 +22,7 @@ interface LinkBuilderModalProps {
   folders: FolderRecord[];
   utmTemplates: UtmTemplateRecord[];
   defaultDomain?: string | null;
+  shortHost?: string;
   displayShortHost?: string;
   onClose: () => void;
   onOpenBilling?: () => void;
@@ -46,6 +48,7 @@ export function LinkBuilderModal({
   folders,
   utmTemplates,
   defaultDomain,
+  shortHost = '',
   displayShortHost = 'brel.cc',
   onClose,
   onOpenBilling,
@@ -136,13 +139,12 @@ export function LinkBuilderModal({
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-|-$/g, '') || 'your-link';
-  const activeHost = defaultDomain || displayShortHost;
-  const displayLink = `${activeHost}/${effectiveSlug}`;
-  const shortUrl = defaultDomain
-    ? `https://${defaultDomain}/${effectiveSlug}`
-    : `${window.location.origin}/r/${effectiveSlug}`;
+  const shortInfo = formatShortLinkDisplay(effectiveSlug, defaultDomain, shortHost, displayShortHost);
+  const activeHost = shortInfo.hostLabel;
+  const displayLink = shortInfo.displayText;
+  const shortUrl = shortInfo.copyUrl;
   const utmQuery = utmSource ? `?utm_source=${encodeURIComponent(utmSource)}` : '';
-  const qrUrl = `${shortUrl}?qr=1`;
+  const qrUrl = shortInfo.qrUrl;
   const qrSvg = useMemo(
     () => renderSVG(qrUrl, { pixelSize: 4, border: 1, blackColor: '#141413', whiteColor: '#FFFFFF' }),
     [qrUrl],
@@ -633,6 +635,7 @@ export function LinkBuilderModal({
 
               {embedMode === 'qr' && (
                 <QrStudioPanel
+                  compact
                   qrUrl={qrUrl}
                   displayLink={displayLink}
                   slug={effectiveSlug}
@@ -651,6 +654,7 @@ export function LinkBuilderModal({
                   </p>
                   <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
                     <div
+                      className="qr-svg-wrap"
                       style={{
                         width: 84,
                         height: 84,

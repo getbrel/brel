@@ -543,6 +543,7 @@ function AuthenticatedApp() {
         folders={folders}
         utmTemplates={utmTemplates}
         defaultDomain={activeDefaultDomain}
+        shortHost={shortHost}
         displayShortHost={displayShortHost}
         onClose={() => setBuilderOpen(false)}
         onOpenBilling={() => {

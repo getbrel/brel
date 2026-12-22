@@ -15,7 +15,7 @@ export const DEFAULT_QR_STYLE: QrStyleConfig = {
   fgColor: '#141413',
   bgColor: '#FFFFFF',
   logoMode: 'initials',
-  logoText: 'LT',
+  logoText: 'br',
   layout: 'card',
   brandTitle: 'Brel',
   caption: 'Scan to shop',
@@ -75,11 +75,11 @@ function buildBrandedQrSvg(url: string, style: QrStyleConfig): string {
     const fontSize = Math.round(bw * 0.42);
     badge = `
       <rect x="${bx}" y="${bx}" width="${bw}" height="${bw}" rx="${Math.round(bw * 0.22)}" fill="${style.bgColor}" stroke="${style.fgColor}" stroke-width="4" />
-      <text x="${total / 2}" y="${total / 2 + fontSize * 0.34}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-weight="700" font-size="${fontSize}" fill="${style.fgColor}">${escapeXml(style.logoText.trim().slice(0, 3).toUpperCase())}</text>
+      <text x="${total / 2}" y="${total / 2 + fontSize * 0.34}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-weight="700" font-size="${fontSize}" fill="${style.fgColor}">${escapeXml(style.logoText.trim().slice(0, 3))}</text>
     `;
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="180" height="180" role="img" aria-label="QR code">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="184" height="184" style="display:block;width:100%;max-width:184px;height:auto;" role="img" aria-label="QR code">
     <rect width="${total}" height="${total}" fill="${style.bgColor}" />
     ${rects}
     ${badge}
@@ -96,6 +96,7 @@ function downloadBlob(blob: Blob, filename: string) {
 }
 
 interface QrStudioPanelProps {
+  compact?: boolean;
   qrUrl: string;
   displayLink: string;
   slug: string;
@@ -107,6 +108,7 @@ interface QrStudioPanelProps {
 }
 
 export function QrStudioPanel({
+  compact = false,
   qrUrl,
   displayLink,
   slug,
@@ -169,11 +171,11 @@ export function QrStudioPanel({
   }
 
   return (
-    <div className="split-2" style={{ alignItems: 'start' }}>
-      <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
+    <div className={`qr-studio-layout${compact ? ' compact' : ''}`}>
+      <div className="qr-controls">
         <div className="field-group">
           <span className="field-label">Ink color</span>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             {QR_SWATCHES.map((sw) => (
               <button
                 key={sw.hex}
@@ -209,14 +211,13 @@ export function QrStudioPanel({
           </div>
         )}
 
-        <div className="form-2col">
+        <div className="qr-toggle-grid">
           <div className="field-group">
             <span className="field-label">Center badge</span>
-            <div className="segmented" style={{ width: '100%' }}>
+            <div className="segmented">
               <button
                 type="button"
                 className={`seg-btn ${value.logoMode === 'none' ? 'active' : ''}`}
-                style={{ flex: 1 }}
                 onClick={() => onChange({ ...value, logoMode: 'none' })}
               >
                 None
@@ -224,7 +225,6 @@ export function QrStudioPanel({
               <button
                 type="button"
                 className={`seg-btn ${value.logoMode === 'initials' ? 'active' : ''}`}
-                style={{ flex: 1 }}
                 onClick={() => onChange({ ...value, logoMode: 'initials' })}
               >
                 Initials
@@ -234,11 +234,10 @@ export function QrStudioPanel({
 
           <div className="field-group">
             <span className="field-label">Layout</span>
-            <div className="segmented" style={{ width: '100%' }}>
+            <div className="segmented">
               <button
                 type="button"
                 className={`seg-btn ${value.layout === 'plain' ? 'active' : ''}`}
-                style={{ flex: 1 }}
                 onClick={() => onChange({ ...value, layout: 'plain' })}
               >
                 Plain QR
@@ -246,7 +245,6 @@ export function QrStudioPanel({
               <button
                 type="button"
                 className={`seg-btn ${value.layout === 'card' ? 'active' : ''}`}
-                style={{ flex: 1 }}
                 onClick={() => onChange({ ...value, layout: 'card' })}
               >
                 Print Card
@@ -255,44 +253,58 @@ export function QrStudioPanel({
           </div>
         </div>
 
-        {value.logoMode === 'initials' && (
-          <div className="field-group">
-            <label className="field-label" htmlFor={`qr-initials-${slug}`}>Badge letters</label>
-            <input
-              id={`qr-initials-${slug}`}
-              className="input mono"
-              maxLength={3}
-              value={value.logoText}
-              onChange={(e) => onChange({ ...value, logoText: e.target.value.toUpperCase() })}
-              placeholder="VC"
-            />
+        {(value.logoMode === 'initials' || value.layout === 'card') && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns:
+                value.logoMode === 'initials' && value.layout === 'card'
+                  ? '100px minmax(0, 1fr)'
+                  : 'minmax(0, 1fr)',
+              gap: 10,
+            }}
+          >
+            {value.logoMode === 'initials' && (
+              <div className="field-group">
+                <label className="field-label" htmlFor={`qr-initials-${slug}`}>Badge letters</label>
+                <input
+                  id={`qr-initials-${slug}`}
+                  className="input mono"
+                  maxLength={3}
+                  value={value.logoText}
+                  onChange={(e) => onChange({ ...value, logoText: e.target.value })}
+                  placeholder="br"
+                />
+              </div>
+            )}
+
+            {value.layout === 'card' && (
+              <div className="field-group">
+                <label className="field-label" htmlFor={`qr-brand-${slug}`}>Brand name</label>
+                <input
+                  id={`qr-brand-${slug}`}
+                  className="input"
+                  maxLength={48}
+                  value={value.brandTitle}
+                  onChange={(e) => onChange({ ...value, brandTitle: e.target.value })}
+                  placeholder="Your Brand"
+                />
+              </div>
+            )}
           </div>
         )}
 
         {value.layout === 'card' && (
-          <div className="form-2col">
-            <div className="field-group">
-              <label className="field-label" htmlFor={`qr-brand-${slug}`}>Brand name</label>
-              <input
-                id={`qr-brand-${slug}`}
-                className="input"
-                maxLength={48}
-                value={value.brandTitle}
-                onChange={(e) => onChange({ ...value, brandTitle: e.target.value })}
-                placeholder="Your Brand"
-              />
-            </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor={`qr-caption-${slug}`}>Card caption</label>
-              <input
-                id={`qr-caption-${slug}`}
-                className="input"
-                maxLength={80}
-                value={value.caption}
-                onChange={(e) => onChange({ ...value, caption: e.target.value })}
-                placeholder="Scan to shop"
-              />
-            </div>
+          <div className="field-group">
+            <label className="field-label" htmlFor={`qr-caption-${slug}`}>Card caption</label>
+            <input
+              id={`qr-caption-${slug}`}
+              className="input"
+              maxLength={80}
+              value={value.caption}
+              onChange={(e) => onChange({ ...value, caption: e.target.value })}
+              placeholder="Scan to shop"
+            />
           </div>
         )}
 
@@ -320,25 +332,25 @@ export function QrStudioPanel({
       <div className="qr-preview-stage">
         {value.layout === 'card' ? (
           <div className="qr-card-frame">
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--ink-muted)' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ink-muted)' }}>
               {value.brandTitle || 'Brel'}
             </div>
-            <div dangerouslySetInnerHTML={{ __html: svgMarkup }} style={{ lineHeight: 0 }} />
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', lineHeight: 1.3 }}>
+            <div className="qr-svg-wrap" dangerouslySetInnerHTML={{ __html: svgMarkup }} />
+            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink)', lineHeight: 1.3 }}>
               {value.caption || 'Scan to shop'}
             </div>
-            <div className="mono truncate" style={{ fontSize: 11, color: 'var(--ink-muted)', maxWidth: '100%' }}>
+            <div className="mono truncate" style={{ fontSize: 11.5, color: 'var(--ink-muted)', maxWidth: '100%' }}>
               {displayLink}
             </div>
           </div>
         ) : (
           <div
+            className="qr-svg-wrap"
             style={{
               background: value.bgColor,
               padding: 16,
               borderRadius: 12,
               border: '1px solid var(--line-strong)',
-              lineHeight: 0,
             }}
             dangerouslySetInnerHTML={{ __html: svgMarkup }}
           />
