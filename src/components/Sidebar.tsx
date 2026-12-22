@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { AuthMode, BillingStatusResponse, SessionUser } from '../api.js';
 import { AccountMenu, type AccountTab } from './AccountMenu.js';
-import { BrelMark } from './BrelMark.js';
+import { BrelWordmark } from './BrelMark.js';
 
 export type NavPage =
   | 'links'
@@ -46,9 +46,17 @@ export function Sidebar({
   linkCount,
 }: SidebarProps) {
   const plan = billing?.plan ?? 'free';
-  const linkLimit = billing?.linkLimit ?? (plan === 'free' ? 25 : null);
-  const planLabel = plan === 'studio' ? 'Studio' : plan === 'pro' ? 'Pro' : 'Free';
-  const usagePct = linkLimit ? Math.min(100, Math.round((linkCount / linkLimit) * 100)) : 100;
+  const isTrialing = billing?.status === 'trialing';
+  const planLabel =
+    plan === 'studio'
+      ? isTrialing
+        ? 'Studio Trial'
+        : 'Studio Plan'
+      : plan === 'pro'
+        ? isTrialing
+          ? 'Pro Trial'
+          : 'Pro Plan'
+        : 'No active trial';
 
   return (
     <aside className="sidebar-shell" aria-label="Main navigation">
@@ -59,8 +67,7 @@ export function Sidebar({
             className="sidebar-brand-btn"
             onClick={() => onSelectPage('engagement')}
           >
-            <BrelMark size={24} />
-            <span>Brel</span>
+            <BrelWordmark height={21} />
           </button>
 
           <button
@@ -165,19 +172,14 @@ export function Sidebar({
           onClick={() => onSelectPage('billing')}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-            <strong style={{ fontSize: 12.5 }}>{planLabel} Plan</strong>
+            <strong style={{ fontSize: 12.5 }}>{planLabel}</strong>
             <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--emerald-ink)' }}>
-              {plan === 'free' ? 'Upgrade →' : 'Manage'}
+              {plan === 'free' ? 'Start 14 day trial →' : 'Manage'}
             </span>
           </div>
           <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
-            {linkLimit ? `${linkCount}/${linkLimit} links used` : `${linkCount} links · Unlimited`}
+            {plan === 'free' ? 'Pay $0 today to go live' : `${linkCount} links active`}
           </span>
-          {linkLimit && (
-            <div className="sidebar-plan-bar" aria-hidden="true">
-              <div className="sidebar-plan-fill" style={{ width: `${usagePct}%` }} />
-            </div>
-          )}
         </button>
 
         <AccountMenu

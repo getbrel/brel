@@ -309,6 +309,65 @@ async function enforceRateLimit(
   return null;
 }
 
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  '10minutemail.com',
+  '10minutemail.net',
+  'guerrillamail.com',
+  'guerrillamail.info',
+  'guerrillamail.net',
+  'guerrillamail.org',
+  'mailinator.com',
+  'maildrop.cc',
+  'mintemail.com',
+  'mohmal.com',
+  'sharklasers.com',
+  'temp-mail.org',
+  'tempmail.com',
+  'tempmail.email',
+  'throwaway.email',
+  'trashmail.com',
+  'yopmail.com',
+  'yopmail.fr',
+  'yopmail.net',
+]);
+
+function isDisposableEmail(email: unknown): boolean {
+  if (typeof email !== 'string') return false;
+  const at = email.lastIndexOf('@');
+  if (at === -1) return false;
+  const domain = email.slice(at + 1).trim().toLowerCase();
+  return DISPOSABLE_EMAIL_DOMAINS.has(domain);
+}
+
+async function verifyTurnstileToken(
+  env: BrelEnv,
+  token: unknown,
+  remoteIp: string,
+): Promise<boolean> {
+  const secret = env.TURNSTILE_SECRET_KEY?.trim() || '';
+  if (!secret) return true;
+  if (typeof token !== 'string' || !token.trim()) return false;
+  try {
+    const form = new URLSearchParams({
+      secret,
+      response: token.trim(),
+    });
+    if (remoteIp && remoteIp !== 'unknown') {
+      form.set('remoteip', remoteIp);
+    }
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => ({}))) as { success?: boolean };
+    return Boolean(data.success);
+  } catch {
+    return false;
+  }
+}
+
 interface ResolvedSession {
   authMode: AuthMode;
   user: SessionUser;
@@ -789,6 +848,7 @@ app.get('/api/auth/me', async (c) => {
     requireMfaAlways: session?.user.requireMfaAlways ?? false,
     oauthProviders: getOAuthProvidersInfo(c.env),
     billingConfigured: Boolean(resolveStripeBillingKey(c.env)),
+    turnstileSiteKey: c.env.TURNSTILE_SITE_KEY?.trim() || '',
     sandboxMode: isStripeSandboxMode(c.env) || isShopifySandboxEnabled(c.env),
     user: session?.user ?? null,
   });
@@ -805,7 +865,25 @@ app.post('/api/auth/register', async (c) => {
     email?: string;
     password?: string;
     name?: string;
+    turnstileToken?: string;
   };
+  if (isDisposableEmail(body.email)) {
+    return c.json(
+      {
+        ok: false,
+        code: 'DISPOSABLE_EMAIL_BLOCKED',
+        message: 'Please use a personal or store email address rather than a disposable inbox.',
+      },
+      400,
+    );
+  }
+  const humanOk = await verifyTurnstileToken(c.env, body.turnstileToken, readClientIp(c.req.raw));
+  if (!humanOk) {
+    return c.json(
+      { ok: false, code: 'BOT_CHECK_FAILED', message: 'Please complete the quick security check and try again.' },
+      400,
+    );
+  }
   const res = await authStoreFetch(c.env, '/auth-store/register', {
     method: 'POST',
     body: JSON.stringify({
@@ -848,6 +926,7 @@ app.post('/api/auth/login', async (c) => {
     email?: string;
     password?: string;
     demo?: boolean;
+    turnstileToken?: string;
   };
   if (body.demo === true) {
     return c.json(
@@ -858,6 +937,13 @@ app.post('/api/auth/login', async (c) => {
   if (!body.email || !body.password) {
     return c.json(
       { ok: false, code: 'CREDENTIALS_REQUIRED', message: 'Enter your email and password.' },
+      400,
+    );
+  }
+  const loginHumanOk = await verifyTurnstileToken(c.env, body.turnstileToken, readClientIp(c.req.raw));
+  if (!loginHumanOk) {
+    return c.json(
+      { ok: false, code: 'BOT_CHECK_FAILED', message: 'Please complete the quick security check and try again.' },
       400,
     );
   }
@@ -1746,6 +1832,10 @@ app.post('/api/links', async (c) => {
   const auth = await requireVerifiedSession(c.req.raw, c.env);
   if (!auth.ok) return auth.response;
   const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  if (isProductionEnv(c.env)) {
+    const linkRl = await enforceRateLimit(c.env, `link-create:${ws}`, 20, 60 * 60_000);
+    if (linkRl) return linkRl;
+  }
 
   const rawText = await c.req.raw.text();
   let parsedBody: Record<string, unknown>;
@@ -2057,7 +2147,10 @@ app.post('/api/billing/checkout', async (c) => {
         : c.env.STRIPE_PRO_PRICE_MONTHLY?.trim();
 
   const statusRes = await forwardToWorkspace(c.env, ws, '/billing/status');
-  const statusData = (await statusRes.json().catch(() => ({}))) as { stripeCustomerId?: string };
+  const statusData = (await statusRes.json().catch(() => ({}))) as {
+    stripeCustomerId?: string;
+    stripeSubscriptionId?: string;
+  };
 
   try {
     const session = await createStripeBillingCheckout(resolveStripeApiBase(c.env), billingKey, {
@@ -2070,6 +2163,7 @@ app.post('/api/billing/checkout', async (c) => {
       cancelUrl: `${origin}/?tab=billing&billing=canceled`,
       priceId: priceId || undefined,
       existingCustomerId: statusData.stripeCustomerId || undefined,
+      trialPeriodDays: statusData.stripeSubscriptionId ? undefined : 14,
     });
     return c.json({ ok: true, sessionId: session.id, checkoutUrl: session.url });
   } catch (err) {
@@ -2094,17 +2188,21 @@ app.post('/api/billing/confirm-session', async (c) => {
     if (metaWs && metaWs !== ws) {
       return c.json({ ok: false, message: 'Checkout session belongs to another workspace.' }, 403);
     }
-    const paid = session.payment_status === 'paid' || session.status === 'complete';
+    const paid =
+      session.payment_status === 'paid' ||
+      session.payment_status === 'no_payment_required' ||
+      session.status === 'complete';
     if (!paid) {
       return c.json({ ok: false, message: 'Checkout session is not yet paid.' }, 409);
     }
     const rawPlan = (meta.brelPlan || 'pro').toLowerCase();
     const plan = rawPlan === 'studio' ? 'studio' : 'pro';
     const interval = meta.brelInterval === 'yearly' ? 'yearly' : 'monthly';
+    const subStatus = session.payment_status === 'no_payment_required' ? 'trialing' : 'active';
     const customerId = typeof session.customer === 'string' ? session.customer : '';
     const subscriptionId = typeof session.subscription === 'string' ? session.subscription : '';
     const periodEnd = new Date(
-      Date.now() + (interval === 'yearly' ? 365 : 30) * 86400_000,
+      Date.now() + (subStatus === 'trialing' ? 14 : interval === 'yearly' ? 365 : 30) * 86400_000,
     ).toISOString();
 
     await forwardToWorkspace(c.env, ws, '/billing/subscription', {
@@ -2112,7 +2210,7 @@ app.post('/api/billing/confirm-session', async (c) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         plan,
-        status: 'active',
+        status: subStatus,
         interval,
         stripeCustomerId: customerId,
         stripeSubscriptionId: subscriptionId,
@@ -2182,27 +2280,34 @@ app.post('/webhooks/stripe-billing', async (c) => {
   const metaInterval = meta.brelInterval === 'yearly' ? 'yearly' : 'monthly';
 
   if (event.type === 'checkout.session.completed') {
+    const isTrial = obj.payment_status === 'no_payment_required';
     await forwardToWorkspace(c.env, ws, '/billing/subscription', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         plan: metaPlan,
-        status: 'active',
+        status: isTrial ? 'trialing' : 'active',
         interval: metaInterval,
         stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : '',
         stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : '',
-        currentPeriodEnd: new Date(Date.now() + (metaInterval === 'yearly' ? 365 : 30) * 86400_000).toISOString(),
+        currentPeriodEnd: new Date(
+          Date.now() + (isTrial ? 14 : metaInterval === 'yearly' ? 365 : 30) * 86400_000,
+        ).toISOString(),
       }),
     });
   } else if (event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.updated') {
     const status = typeof obj.status === 'string' ? obj.status : 'active';
-    const isCanceled = event.type === 'customer.subscription.deleted' || status === 'canceled';
+    const isInactive =
+      event.type === 'customer.subscription.deleted' ||
+      status === 'canceled' ||
+      status === 'unpaid' ||
+      status === 'incomplete_expired';
     await forwardToWorkspace(c.env, ws, '/billing/subscription', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        plan: isCanceled ? 'free' : metaPlan,
-        status: isCanceled ? 'canceled' : status,
+        plan: isInactive ? 'free' : metaPlan,
+        status: isInactive ? 'canceled' : status,
         interval: metaInterval,
         stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : '',
         stripeSubscriptionId: typeof obj.id === 'string' ? obj.id : '',

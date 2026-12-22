@@ -2390,15 +2390,15 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(sReport.status).toBe(200);
     expect(sReport.headers.get('Content-Type')).toContain('text/html');
 
-    // 3-tier billing defaults & production Free domain quota enforcement
+    // 2-tier trial billing defaults (no free forever plan) & production Free domain quota enforcement
     const billRes = await app.request('/api/billing/status', { headers: { Cookie: session } }, env);
     expect(billRes.status).toBe(200);
     expect(await billRes.json()).toMatchObject({
       plan: 'free',
-      linkLimit: 25,
-      clickLimit: 1000,
+      linkLimit: 0,
+      clickLimit: 0,
       domainLimit: 0,
-      revenuePreviewDays: 7,
+      revenuePreviewDays: null,
     });
 
     const prodEnv = createMemoryWorkspaceEnv('prod-signing-secret', {
@@ -2418,6 +2418,110 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(prodDomRes.status).toBe(402);
     expect(await prodDomRes.json()).toMatchObject({ code: 'PLAN_UPGRADE_REQUIRED' });
+
+    // Production link creation requires an active trial or paid plan
+    const blockedLink = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: prodSession },
+        body: JSON.stringify({ url: 'https://example.com/product', key: 'blockedlink' }),
+      },
+      prodEnv,
+    );
+    expect(blockedLink.status).toBe(402);
+    expect(await blockedLink.json()).toMatchObject({ code: 'PLAN_UPGRADE_REQUIRED' });
+
+    // Once workspace is trialing Pro, public URLs work and raw IPv4 URLs are rejected
+    const prodMe = (await (await app.request('/api/auth/me', { headers: { Cookie: prodSession } }, prodEnv)).json()) as {
+      user: { workspaceSlug: string };
+    };
+    const stub = prodEnv.WORKSPACES!.get(prodEnv.WORKSPACES!.idFromName(prodMe.user.workspaceSlug));
+    await stub.fetch('https://do.local/billing/subscription', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro', status: 'trialing', interval: 'yearly' }),
+      redirect: 'manual',
+    });
+    const ipLink = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: prodSession },
+        body: JSON.stringify({ url: 'http://1.2.3.4/phish', key: 'iplinktest' }),
+      },
+      prodEnv,
+    );
+    expect(ipLink.status).toBe(400);
+    expect(await ipLink.json()).toMatchObject({ code: 'UNSAFE_DESTINATION_URL' });
+    const allowedLink = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: prodSession },
+        body: JSON.stringify({ url: 'https://example.com/product', key: 'trialok' }),
+      },
+      prodEnv,
+    );
+    expect(allowedLink.status).toBe(201);
+
+    // Disposable email domains blocked on register
+    const burnerRes = await app.request(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'bot@mailinator.com', password: 'StrongPassword!1234' }),
+      },
+      prodEnv,
+    );
+    expect(burnerRes.status).toBe(400);
+    expect(await burnerRes.json()).toMatchObject({ code: 'DISPOSABLE_EMAIL_BLOCKED' });
+
+    // Confirm $0 14-day trial Checkout session sets status=trialing and plan=pro
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const targetUrl = String(input);
+      if (targetUrl.includes('/v1/checkout/sessions/cs_trial_test')) {
+        return new Response(
+          JSON.stringify({
+            id: 'cs_trial_test',
+            status: 'complete',
+            payment_status: 'no_payment_required',
+            customer: 'cus_trial_123',
+            subscription: 'sub_trial_123',
+            metadata: {
+              brelWorkspaceSlug: prodMe.user.workspaceSlug,
+              brelPlan: 'pro',
+              brelInterval: 'yearly',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const stripeEnv = { ...prodEnv, STRIPE_SECRET_KEY: 'sk_test_mock_key_123' };
+      const confirmRes = await app.request(
+        '/api/billing/confirm-session',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: prodSession },
+          body: JSON.stringify({ sessionId: 'cs_trial_test' }),
+        },
+        stripeEnv,
+      );
+      expect(confirmRes.status).toBe(200);
+      expect(await confirmRes.json()).toMatchObject({
+        plan: 'pro',
+        status: 'trialing',
+        clickLimit: 25000,
+        domainLimit: 1,
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('serves /privacy and /terms HTML on app host and redirects them from short host', async () => {
@@ -2441,6 +2545,10 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(termsRes.headers.get('Content-Type')).toContain('text/html');
     const termsHtml = await termsRes.text();
     expect(termsHtml).toContain('14-day');
+    expect(termsHtml).toContain('$29/mo');
+    expect(termsHtml).toContain('$288/yr');
+    expect(termsHtml).toContain('$79/mo');
+    expect(termsHtml).toContain('$780/yr');
     expect(termsHtml).toContain('support@getbrel.com');
     expect(termsHtml.toLowerCase()).toContain('phishing');
 

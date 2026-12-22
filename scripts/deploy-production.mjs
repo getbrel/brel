@@ -62,6 +62,7 @@ const appHost = process.env.APP_HOST?.trim() || '';
 const shortHost = process.env.SHORT_HOST?.trim() || '';
 const cnameTarget = process.env.CUSTOM_DOMAIN_CNAME_TARGET?.trim() || '';
 const cfSaasZoneId = process.env.CF_SAAS_ZONE_ID?.trim() || '';
+const turnstileSiteKey = process.env.TURNSTILE_SITE_KEY?.trim() || '';
 const routesRaw = process.env.PRODUCTION_ROUTES_JSON?.trim() || '';
 const workerNameOverride = process.env.PRODUCTION_WORKER_NAME?.trim() || '';
 const requireFull = process.env.REQUIRE_FULL_PROD_VARS === '1';
@@ -136,6 +137,7 @@ config.env.production.vars = {
   ...(shortHost ? { SHORT_HOST: shortHost } : {}),
   ...(cnameTarget ? { CUSTOM_DOMAIN_CNAME_TARGET: cnameTarget } : {}),
   ...(cfSaasZoneId ? { CF_SAAS_ZONE_ID: cfSaasZoneId } : {}),
+  ...(turnstileSiteKey ? { TURNSTILE_SITE_KEY: turnstileSiteKey } : {}),
 };
 
 if (printConfig) {

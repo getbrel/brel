@@ -2,13 +2,13 @@
   "id": "/",
   "name": "Brel",
   "short_name": "Brel",
-  "description": "Every link, tied to revenue. Short links on brel.cc or your own domain with verified Shopify and Stripe sales attribution.",
+  "description": "Know which post actually made the sale. Short links on brel.cc or your own brand domain with Shopify and Stripe sales tracking.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#FAF9F6",
-  "theme_color": "#FAF9F6",
+  "background_color": "#F8F6F1",
+  "theme_color": "#F8F6F1",
   "categories": ["utilities", "productivity", "business"],
   "icons": [
     {

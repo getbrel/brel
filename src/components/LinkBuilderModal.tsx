@@ -23,6 +23,7 @@ interface LinkBuilderModalProps {
   defaultDomain?: string | null;
   displayShortHost?: string;
   onClose: () => void;
+  onOpenBilling?: () => void;
   onSaved: (link: ShortLinkRecord, isNew: boolean) => void;
   onToast: (msg: string) => void;
 }
@@ -47,6 +48,7 @@ export function LinkBuilderModal({
   defaultDomain,
   displayShortHost = 'brel.cc',
   onClose,
+  onOpenBilling,
   onSaved,
   onToast,
 }: LinkBuilderModalProps) {
@@ -215,7 +217,14 @@ export function LinkBuilderModal({
         : await createLink(payload);
       onSaved(saved, !editingLink);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save link');
+      const code = (err as { code?: string })?.code;
+      const msg = err instanceof Error ? err.message : 'Could not save link';
+      if (code === 'PLAN_UPGRADE_REQUIRED' && onOpenBilling) {
+        onToast(msg);
+        onOpenBilling();
+        return;
+      }
+      setError(msg);
     } finally {
       setBusy(false);
     }

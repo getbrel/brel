@@ -95,6 +95,7 @@ jobs:
           SHORT_HOST: ${{ vars.SHORT_HOST }}
           CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
           CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
+          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
           REQUIRE_FULL_PROD_VARS: '1'
         run: node scripts/deploy-production.mjs

@@ -18,7 +18,6 @@ interface BillingViewProps {
 }
 
 export function BillingView({
-  linkCount,
   domainCount,
   agentKeyCount,
   onRequireStepUp,
@@ -47,7 +46,8 @@ export function BillingView({
         .then((res) => {
           setBilling(res);
           onBillingUpdated?.(res);
-          onToast(res.plan === 'studio' ? 'Welcome to Brel Studio!' : 'Welcome to Brel Pro!');
+          const trialLabel = res.status === 'trialing' ? ' trial' : '';
+          onToast(res.plan === 'studio' ? `Welcome to Brel Studio${trialLabel}!` : `Welcome to Brel Pro${trialLabel}!`);
           window.history.replaceState({}, '', '/');
         })
         .catch((err) => {
@@ -60,10 +60,12 @@ export function BillingView({
   }, [loadBilling, onBillingUpdated, onToast]);
 
   const activePlan = billing?.plan ?? 'free';
-  const proPrice = interval === 'yearly' ? '$19' : '$24';
-  const proDue = interval === 'yearly' ? '$228 / yr' : '$24 / mo';
-  const studioPrice = interval === 'yearly' ? '$49' : '$59';
-  const studioDue = interval === 'yearly' ? '$588 / yr' : '$59 / mo';
+  const isTrialing = billing?.status === 'trialing';
+  const hasHadSub = Boolean(billing?.stripeSubscriptionId);
+  const proPrice = interval === 'yearly' ? '$24' : '$29';
+  const proPeriod = interval === 'yearly' ? '/ mo billed yearly ($288/yr)' : '/ mo';
+  const studioPrice = interval === 'yearly' ? '$65' : '$79';
+  const studioPeriod = interval === 'yearly' ? '/ mo billed yearly ($780/yr)' : '/ mo';
 
   async function handleCheckout(plan: 'pro' | 'studio') {
     setBusy(plan);
@@ -73,7 +75,7 @@ export function BillingView({
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'MFA_REQUIRED' && onRequireStepUp) {
-        onRequireStepUp('Confirm it’s you before opening checkout.', () => handleCheckout(plan));
+        onRequireStepUp('Confirm it is you before opening checkout.', () => handleCheckout(plan));
         setBusy(null);
         return;
       }
@@ -90,7 +92,7 @@ export function BillingView({
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'MFA_REQUIRED' && onRequireStepUp) {
-        onRequireStepUp('Confirm it’s you before opening your billing portal.', handlePortal);
+        onRequireStepUp('Confirm it is you before opening your billing portal.', handlePortal);
         setBusy(null);
         return;
       }
@@ -106,7 +108,7 @@ export function BillingView({
           <div className="eyebrow">Simple pricing</div>
           <h1 className="page-title">Plan &amp; Billing</h1>
           <p className="page-subtitle">
-            Full Shopify &amp; Stripe sales attribution at $19/mo — not $90/mo. Cancel in one click.
+            Both plans start with a 14 day free trial ($0 today). Cancel in one click anytime before day 14.
           </p>
         </div>
         <div className="segmented" role="group" aria-label="Billing interval">
@@ -122,93 +124,86 @@ export function BillingView({
             className={`seg-btn ${interval === 'yearly' ? 'active' : ''}`}
             onClick={() => setInterval('yearly')}
           >
-            Yearly · Save up to 21%
+            Yearly · Save 17%
           </button>
         </div>
       </div>
 
-      <div className="pricing-grid-3" style={{ marginBottom: 18 }}>
-        {/* Free Tier */}
-        <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: 14 }}>Free</strong>
-            {activePlan === 'free' && <span className="pill-neutral" id="billing-plan-badge">Current plan</span>}
+      {activePlan === 'free' && (
+        <div
+          className="surface-card"
+          style={{
+            marginBottom: 18,
+            borderColor: 'var(--emerald-line)',
+            background: 'var(--emerald-bg)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ fontSize: 14, color: 'var(--ink)' }}>
+            <strong>Start your 14 day free trial ($0 today)</strong> to activate live <code className="mono">brel.cc</code>{' '}
+            links and custom brand domains. Keeping spammers off keeps links fast and trusted for real stores.
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-            <span className="serif tabular" style={{ fontSize: 44, lineHeight: 1 }}>
-              $0
-            </span>
-            <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              forever
-            </span>
-          </div>
-          <div style={{ display: 'grid', gap: 8, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>25 active links/mo on <code className="mono">brel.cc</code> ({linkCount}/25 used)</span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>1,000 tracked clicks/mo &amp; 30-day history</span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span><strong>7-day live Shopify &amp; Stripe Revenue Preview</strong></span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Basic QR codes &amp; Verified by Brel sponsor report</span>
-            </div>
-          </div>
-          <div style={{ marginTop: 'auto' }}>
-            <span className="pill-neutral">{activePlan === 'free' ? 'Active' : 'Included'}</span>
-          </div>
+          <span className="pill-neutral" id="billing-plan-badge">No active trial</span>
         </div>
+      )}
 
+      <div className="pricing-grid-2" style={{ marginBottom: 18 }}>
         {/* Pro Tier */}
         <div
           className="surface-card"
           style={{
-            borderColor: 'var(--ink)',
+            borderColor: 'var(--emerald)',
+            borderWidth: 2,
             display: 'flex',
             flexDirection: 'column',
             gap: 14,
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 14 }}>Pro</strong>
-            <span className={activePlan === 'pro' ? 'pill-yes' : 'pill-neutral'} id={activePlan === 'pro' ? 'billing-plan-badge' : undefined}>
-              {activePlan === 'pro' ? `Active · ${billing?.interval ?? interval}` : 'Most popular'}
+            <strong style={{ fontSize: 15 }}>Pro</strong>
+            <span
+              className={activePlan === 'pro' ? 'pill-yes' : 'pill-neutral'}
+              id={activePlan === 'pro' ? 'billing-plan-badge' : undefined}
+            >
+              {activePlan === 'pro'
+                ? isTrialing
+                  ? 'Trial active'
+                  : `Active · ${billing?.interval ?? interval}`
+                : 'Most popular'}
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
             <span className="serif tabular" style={{ fontSize: 44, lineHeight: 1 }}>
               {proPrice}
             </span>
             <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              / month
+              {proPeriod}
             </span>
           </div>
           <div style={{ display: 'grid', gap: 8, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Unlimited links &amp; 50,000 tracked clicks/mo</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span><strong>{hasHadSub ? 'Full access' : '14 day free trial · $0 due today'}</strong></span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span><strong>3 managed brand domains</strong> ({domainCount}/3 used · auto-SSL + Safari recovery)</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Up to 25,000 tracked clicks every month</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Full 90-day Shopify &amp; Stripe sales (taxes, refunds &amp; renewals handled)</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span><strong>1 custom brand domain</strong> ({domainCount}/1 used · automatic HTTPS)</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Branded QR Studio, A/B tests ($/click) &amp; white-label sponsor reports</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Shopify and Stripe net sales after tax and refunds</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Claude &amp; ChatGPT Copilot ({agentKeyCount} active)</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Ninety day tracking, shareable partner reports, and Copilot ({agentKeyCount} active)</span>
             </div>
           </div>
 
@@ -237,8 +232,10 @@ export function BillingView({
               {busy === 'pro'
                 ? 'Opening checkout…'
                 : billing?.billingConfigured === false
-                  ? 'Upgrades coming soon'
-                  : `Start Pro (${proDue})`}
+                  ? 'Billing setup pending'
+                  : hasHadSub
+                    ? `Start Pro (${proPrice}/mo)`
+                    : 'Start 14 day free trial ($0 today)'}
             </button>
           )}
         </div>
@@ -246,40 +243,52 @@ export function BillingView({
         {/* Studio Tier */}
         <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 14 }}>Studio</strong>
-            <span className={activePlan === 'studio' ? 'pill-yes' : 'pill-neutral'} id={activePlan === 'studio' ? 'billing-plan-badge' : undefined}>
-              {activePlan === 'studio' ? `Active · ${billing?.interval ?? interval}` : 'Teams & Agencies'}
+            <strong style={{ fontSize: 15 }}>Studio</strong>
+            <span
+              className={activePlan === 'studio' ? 'pill-yes' : 'pill-neutral'}
+              id={activePlan === 'studio' ? 'billing-plan-badge' : undefined}
+            >
+              {activePlan === 'studio'
+                ? isTrialing
+                  ? 'Trial active'
+                  : `Active · ${billing?.interval ?? interval}`
+                : 'Teams & Agencies'}
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
             <span className="serif tabular" style={{ fontSize: 44, lineHeight: 1 }}>
               {studioPrice}
             </span>
             <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              / month
+              {studioPeriod}
             </span>
           </div>
           <div style={{ display: 'grid', gap: 8, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Everything in Pro + 500,000 clicks/mo</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span><strong>{hasHadSub ? 'Full access' : '14 day free trial · $0 due today'}</strong></span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span><strong>15 managed brand domains</strong> ({domainCount}/15 used)</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Up to 250,000 tracked clicks every month</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>Up to 5 team seats &amp; unlimited history</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span><strong>Up to 5 custom brand domains</strong> ({domainCount}/5 used)</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald-ink)', flexShrink: 0, marginTop: 3 }} />
-              <span>CSV &amp; webhook exports + priority onboarding</span>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Everything in Pro with team access and higher order volume</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Priority email support</span>
             </div>
           </div>
 
           {activePlan === 'studio' ? (
             <button
+              id="billing-portal-btn"
               type="button"
               className="btn btn-secondary btn-full"
               style={{ marginTop: 'auto' }}
@@ -302,8 +311,10 @@ export function BillingView({
               {busy === 'studio'
                 ? 'Opening checkout…'
                 : billing?.billingConfigured === false
-                  ? 'Upgrades coming soon'
-                  : `Start Studio (${studioDue})`}
+                  ? 'Billing setup pending'
+                  : hasHadSub
+                    ? `Start Studio (${studioPrice}/mo)`
+                    : 'Start 14 day free trial ($0 today)'}
             </button>
           )}
         </div>

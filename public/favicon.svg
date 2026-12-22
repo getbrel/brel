@@ -1,6 +1,8 @@
-<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect width="64" height="64" rx="16" fill="#141413"/>
-  <rect x="19" y="13" width="8.5" height="38" rx="4.25" fill="#FAF9F6"/>
-  <circle cx="34.5" cy="39.5" r="11.5" stroke="#FAF9F6" stroke-width="7.5"/>
-  <circle cx="47.5" cy="18.5" r="4.25" fill="#10B981"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">brel br app icon</title>
+  <rect width="256" height="256" rx="56" fill="#0F5132"/>
+  <g fill="#FAF8F4" transform="translate(43.4 60.3) scale(0.94)">
+    <path fill-rule="evenodd" d="M0.0 0.0 H24.0 V50.7 A50.0 50.0 0 1 1 24.0 137.3 V142.0 H0.0 Z M50.0 65.5 A26.0 28.5 0 1 0 50.0 122.5 A26.0 28.5 0 1 0 50.0 65.5 Z"/>
+    <path d="M120.0 46.0 H144.0 V58.7 A38.0 38.0 0 0 1 174.0 44.0 H180.0 V67.0 H161.0 A17.0 17.0 0 0 0 144.0 84.0 V142.0 H120.0 Z"/>
+  </g>
 </svg>

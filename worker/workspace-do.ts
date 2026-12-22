@@ -58,6 +58,26 @@ export interface BrelEnv extends BaseWorkerEnv {
   SHOPIFY_API_SECRET?: string;
   SHOPIFY_API_BASE?: string;
   SHOPIFY_PUBLIC_BASE?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+}
+
+function isAllowedProductionDestinationUrl(raw: unknown, appHost?: string, shortHost?: string): boolean {
+  if (!isSafeHttpUrl(raw)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  if (host.startsWith('[') || host.includes(':')) return false;
+  if (!host.includes('.')) return false;
+  if (isReservedPlatformHost(host, appHost, shortHost)) return false;
+  return true;
 }
 import { seedWorkspaceDatabase } from './seed-data.js';
 import {
@@ -1260,15 +1280,16 @@ export class LinkWorkspaceDO {
     // ─── BILLING / SUBSCRIPTION STATE ─────────────────────────────────────────
     const getPlanQuotas = (plan: 'free' | 'pro' | 'studio') => {
       if (plan === 'studio') {
-        return { linkLimit: null, clickLimit: 500_000, domainLimit: 15, seats: 5, revenuePreviewDays: null };
+        return { linkLimit: null, clickLimit: 250_000, domainLimit: 5, seats: 5, revenuePreviewDays: null };
       }
       if (plan === 'pro') {
-        return { linkLimit: null, clickLimit: 50_000, domainLimit: 3, seats: 1, revenuePreviewDays: null };
+        return { linkLimit: null, clickLimit: 25_000, domainLimit: 1, seats: 1, revenuePreviewDays: null };
       }
-      return { linkLimit: 25, clickLimit: 1_000, domainLimit: 0, seats: 1, revenuePreviewDays: 7 };
+      return { linkLimit: 0, clickLimit: 0, domainLimit: 0, seats: 1, revenuePreviewDays: null };
     };
     const normalizePlan = (raw: unknown, status?: unknown): 'free' | 'pro' | 'studio' => {
-      if (String(status ?? 'active') === 'canceled') return 'free';
+      const st = String(status ?? 'active').toLowerCase();
+      if (st === 'canceled' || st === 'unpaid' || st === 'incomplete_expired') return 'free';
       const val = String(raw ?? 'free').toLowerCase();
       if (val === 'studio') return 'studio';
       if (val === 'pro') return 'pro';
@@ -1356,6 +1377,33 @@ export class LinkWorkspaceDO {
           { ok: false, code: 'INVALID_URL', message: 'Destination URL must be a valid http(s) URL.' },
           { status: 400 },
         );
+      }
+
+      if (isProductionEnv(this.env)) {
+        const subRow = this.state.storage.sql
+          .exec(`SELECT plan, status FROM subscriptions WHERE id = 'current' LIMIT 1`)
+          .toArray()[0];
+        const activePlan = normalizePlan(subRow?.plan, subRow?.status);
+        if (activePlan === 'free') {
+          return Response.json(
+            {
+              ok: false,
+              code: 'PLAN_UPGRADE_REQUIRED',
+              message: 'Start your 14 day free trial ($0 today) in Plan & Billing to activate live links.',
+            },
+            { status: 402 },
+          );
+        }
+        if (!isAllowedProductionDestinationUrl(body.url, this.env.APP_HOST, this.env.SHORT_HOST)) {
+          return Response.json(
+            {
+              ok: false,
+              code: 'UNSAFE_DESTINATION_URL',
+              message: 'Destination URL must be a public domain and cannot point to an IP address or back to Brel.',
+            },
+            { status: 400 },
+          );
+        }
       }
 
       let key = normalizeSlug(body.key);
@@ -1597,6 +1645,21 @@ export class LinkWorkspaceDO {
         : [];
       if (ids.length === 0) {
         return Response.json({ ok: false, code: 'EMPTY_IDS', message: 'No link IDs supplied.' }, { status: 400 });
+      }
+      if (action === 'unarchive' && isProductionEnv(this.env)) {
+        const subRow = this.state.storage.sql
+          .exec(`SELECT plan, status FROM subscriptions WHERE id = 'current' LIMIT 1`)
+          .toArray()[0];
+        if (normalizePlan(subRow?.plan, subRow?.status) === 'free') {
+          return Response.json(
+            {
+              ok: false,
+              code: 'PLAN_UPGRADE_REQUIRED',
+              message: 'Start your 14 day free trial ($0 today) in Plan & Billing to activate live links.',
+            },
+            { status: 402 },
+          );
+        }
       }
       const now = new Date().toISOString();
       for (const id of ids) {

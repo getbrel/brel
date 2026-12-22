@@ -30,7 +30,7 @@ import { AgentsMcpView } from './components/AgentsMcpView.js';
 import { AnalyticsView } from './components/AnalyticsView.js';
 import { AuthGate } from './components/AuthGate.js';
 import { BillingView } from './components/BillingView.js';
-import { BrelMark } from './components/BrelMark.js';
+import { BrelWordmark } from './components/BrelMark.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { ConversionsView } from './components/ConversionsView.js';
 import { DomainsView } from './components/DomainsView.js';
@@ -69,6 +69,7 @@ function AuthenticatedApp() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('app-auth');
   const [oauthProviders, setOauthProviders] = useState<OAuthProvidersInfo | undefined>(undefined);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
   const [sandboxMode, setSandboxMode] = useState(false);
   const [shortHost, setShortHost] = useState('');
   const [displayShortHost, setDisplayShortHost] = useState('brel.cc');
@@ -168,6 +169,7 @@ function AuthenticatedApp() {
       setConnectionError(null);
       if (meRes.authMode) setAuthMode(meRes.authMode);
       if (meRes.oauthProviders) setOauthProviders(meRes.oauthProviders);
+      if (meRes.turnstileSiteKey !== undefined) setTurnstileSiteKey(meRes.turnstileSiteKey);
       if (meRes.shortHost !== undefined) setShortHost(meRes.shortHost);
       if (meRes.displayShortHost) setDisplayShortHost(meRes.displayShortHost);
       if (meRes.cnameTarget) setCnameTarget(meRes.cnameTarget);
@@ -279,6 +281,7 @@ function AuthenticatedApp() {
       <AuthGate
         authMode={authMode}
         oauthProviders={oauthProviders}
+        turnstileSiteKey={turnstileSiteKey}
         sandboxMode={sandboxMode}
         connectionError={connectionError}
         initialError={initialAuthError}
@@ -331,8 +334,7 @@ function AuthenticatedApp() {
     <div className="app-layout">
       <header className="mobile-header">
         <div className="mobile-header-brand">
-          <BrelMark size={24} />
-          <strong className="mobile-header-title">Brel</strong>
+          <BrelWordmark height={20} />
         </div>
         <div className="mobile-header-actions">
           <button
@@ -540,6 +542,10 @@ function AuthenticatedApp() {
         defaultDomain={activeDefaultDomain}
         displayShortHost={displayShortHost}
         onClose={() => setBuilderOpen(false)}
+        onOpenBilling={() => {
+          setBuilderOpen(false);
+          setActivePage('billing');
+        }}
         onSaved={async (saved, isNew) => {
           setBuilderOpen(false);
           await loadWorkspaceData();

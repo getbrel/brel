@@ -221,6 +221,7 @@ export async function fetchMe(): Promise<{
   requireMfaAlways?: boolean;
   oauthProviders?: OAuthProvidersInfo;
   billingConfigured?: boolean;
+  turnstileSiteKey?: string;
   sandboxMode?: boolean;
   user: SessionUser | null;
 }> {
@@ -238,6 +239,7 @@ export async function registerWithEmail(payload: {
   email: string;
   password: string;
   name?: string;
+  turnstileToken?: string;
 }): Promise<{ ok: boolean; user: SessionUser; mfaRequired: boolean; mfaEnrolled: boolean }> {
   return requestJson('/api/auth/register', {
     method: 'POST',
@@ -248,6 +250,7 @@ export async function registerWithEmail(payload: {
 export async function loginWithPassword(payload: {
   email: string;
   password: string;
+  turnstileToken?: string;
 }): Promise<{ ok: boolean; user: SessionUser; mfaRequired: boolean; mfaEnrolled: boolean }> {
   return requestJson('/api/auth/login', {
     method: 'POST',

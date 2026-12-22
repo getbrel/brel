@@ -1,8 +1,10 @@
-const BREL_MARK_SVG = `<svg width="26" height="26" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <rect width="64" height="64" rx="16" fill="#141413"/>
-  <rect x="19" y="13" width="8.5" height="38" rx="4.25" fill="#FAF9F6"/>
-  <circle cx="34.5" cy="39.5" r="11.5" stroke="#FAF9F6" stroke-width="7.5"/>
-  <circle cx="47.5" cy="18.5" r="4.25" fill="#10B981"/>
+const BREL_WORDMARK_SVG = `<svg width="54" height="26" viewBox="0 0 384 184" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="brel">
+  <g fill="#171614">
+    <path fill-rule="evenodd" d="M29.5 20.0 H53.5 V70.7 A50.0 50.0 0 1 1 53.5 157.3 V162.0 H29.5 Z M79.5 85.5 A26.0 28.5 0 1 0 79.5 142.5 A26.0 28.5 0 1 0 79.5 85.5 Z"/>
+    <path fill-rule="evenodd" d="M145.5 66.0 H169.5 V78.7 A38.0 38.0 0 0 1 199.5 64.0 H205.5 V87.0 H186.5 A17.0 17.0 0 0 0 169.5 104.0 V162.0 H145.5 Z"/>
+    <path fill-rule="evenodd" d="M307.8 139.0 A50.0 50.0 0 1 1 313.3 125.0 H239.1 A27.5 29.0 0 0 0 288.6 127.9 Z M238.1 106.0 H290.9 A27.5 29.0 0 0 0 238.1 106.0 Z"/>
+    <path fill-rule="evenodd" d="M330.5 20.0 H354.5 V162.0 H330.5 Z"/>
+  </g>
 </svg>`;
 
 function renderLegalShell(title: string, subtitle: string, bodyHtml: string, active: 'privacy' | 'terms'): string {
@@ -11,20 +13,20 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#FBF9F5" />
+    <meta name="theme-color" content="#F8F6F1" />
     <title>${title} — Brel</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <style>
       :root {
-        --bg: #FBF9F5;
+        --bg: #F8F6F1;
         --card: #FFFFFF;
-        --ink: #141413;
-        --secondary: #5C5A55;
-        --muted: #76736C;
-        --line: #E8E5DF;
-        --emerald: #10B981;
-        --emerald-bg: #ECFDF5;
-        --emerald-ink: #047857;
+        --ink: #171614;
+        --secondary: #4B463F;
+        --muted: #70695F;
+        --line: #E5DFD3;
+        --emerald: #0F5132;
+        --emerald-bg: #E5EFE9;
+        --emerald-ink: #0F5132;
       }
       * { box-sizing: border-box; }
       body {
@@ -156,8 +158,7 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
     <div class="shell">
       <header>
         <a class="brand" href="/">
-          ${BREL_MARK_SVG}
-          <span>Brel</span>
+          ${BREL_WORDMARK_SVG}
         </a>
         <a class="back" href="/">&larr; Back to Brel</a>
       </header>
@@ -283,20 +284,16 @@ export function renderTermsHtml(): string {
         passkeys or authenticator-app two-step verification.
       </p>
 
-      <h2>3. Subscription Plans &amp; Recurring Billing</h2>
-      <p>Paid plans are billed automatically on a recurring monthly or annual basis in USD via Stripe:</p>
+      <h2>3. Subscription Plans, 14-Day Free Trial &amp; Recurring Billing</h2>
+      <p>Both plans start with a 14-day free trial ($0 due today, card required to prevent spam and abuse). After day 14, subscriptions bill automatically on a recurring monthly or annual basis in USD via Stripe:</p>
       <div class="plan-grid">
         <div class="plan">
-          <strong>Free — $0/mo</strong>
-          <span>Core short links on <code>brel.cc</code> and basic sales attribution preview.</span>
+          <strong>Pro — $29/mo or $288/yr ($24/mo billed yearly)</strong>
+          <span>14-day free trial, up to 25,000 tracked clicks/mo, 1 custom brand domain with automatic HTTPS, 90-day Shopify and Stripe sales tracking, and shareable partner reports.</span>
         </div>
         <div class="plan">
-          <strong>Pro — $24/mo or $228/yr</strong>
-          <span>Unlimited links, 3 managed brand domains, 90-day attribution, QR Studio, and Copilot.</span>
-        </div>
-        <div class="plan">
-          <strong>Studio — $59/mo or $588/yr</strong>
-          <span>500k clicks/mo, 15 managed brand domains, 5 seats, and full attribution.</span>
+          <strong>Studio — $79/mo or $780/yr ($65/mo billed yearly)</strong>
+          <span>14-day free trial, up to 250,000 tracked clicks/mo, up to 5 custom brand domains, team access, higher order volume, and priority support.</span>
         </div>
       </div>
       <p>
@@ -308,7 +305,7 @@ export function renderTermsHtml(): string {
       <ul>
         <li>
           <strong>One-click cancellation:</strong> You may cancel or switch plans anytime in
-          <em>Plan &amp; Billing → Manage Billing</em> (via the Stripe Customer Portal). Your paid access remains active
+          <em>Plan &amp; Billing → Manage Billing</em> (via the Stripe Customer Portal). Cancel before day 14 to pay $0. After billing begins, your paid access remains active
           through the end of the current billing period, and you will not be billed again.
         </li>
         <li>

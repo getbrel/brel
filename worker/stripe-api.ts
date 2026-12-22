@@ -178,6 +178,7 @@ export async function createStripeBillingCheckout(
     cancelUrl: string;
     priceId?: string;
     existingCustomerId?: string;
+    trialPeriodDays?: number;
   },
 ): Promise<{ id: string; url: string }> {
   const plan = params.plan === 'studio' ? 'studio' : 'pro';
@@ -196,6 +197,11 @@ export async function createStripeBillingCheckout(
     'line_items[0][quantity]': '1',
   };
 
+  if (params.trialPeriodDays && params.trialPeriodDays > 0) {
+    form['subscription_data[trial_period_days]'] = String(Math.floor(params.trialPeriodDays));
+    form.payment_method_collection = 'always';
+  }
+
   if (params.existingCustomerId) {
     form.customer = params.existingCustomerId;
   } else {
@@ -207,8 +213,8 @@ export async function createStripeBillingCheckout(
   } else {
     const unitAmount =
       plan === 'studio'
-        ? params.interval === 'yearly' ? '58800' : '5900'
-        : params.interval === 'yearly' ? '22800' : '2400';
+        ? params.interval === 'yearly' ? '78000' : '7900'
+        : params.interval === 'yearly' ? '28800' : '2900';
     form['line_items[0][price_data][currency]'] = 'usd';
     form['line_items[0][price_data][unit_amount]'] = unitAmount;
     form['line_items[0][price_data][recurring][interval]'] = params.interval === 'yearly' ? 'year' : 'month';
@@ -216,8 +222,8 @@ export async function createStripeBillingCheckout(
       plan === 'studio' ? 'Brel Studio' : 'Brel Pro';
     form['line_items[0][price_data][product_data][description]'] =
       plan === 'studio'
-        ? '500k clicks/mo, 15 managed brand domains, 5 seats, and full Shopify & Stripe attribution.'
-        : 'Unlimited links, 3 managed brand domains, 90-day Shopify & Stripe attribution, QR Studio, and Copilot.';
+        ? '14 day free trial, 250,000 clicks/mo, up to 5 custom domains, team access, and Shopify & Stripe sales tracking.'
+        : '14 day free trial, 25,000 clicks/mo, custom brand domain with automatic HTTPS, and 90 day Shopify & Stripe sales tracking.';
   }
 
   const res = await stripeRequest<{ id?: string; url?: string }>(
