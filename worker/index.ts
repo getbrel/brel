@@ -29,6 +29,7 @@ import {
   isProductionEnv,
   verifyCloudflareAccessJwt,
 } from './cf-access.js';
+import { isEmailTransportConfigured, sendSignInCodeEmail } from './email.js';
 import { getMcpDiscoveryInfo, handleMcpRequest } from './mcp.js';
 import { renderPrivacyHtml, renderTermsHtml } from './legal-pages.js';
 import {
@@ -96,6 +97,7 @@ import {
   isSafeHttpUrl,
   normalizeSlug,
   sanitizeWorkspaceSlug,
+  sha256Hex,
   timingSafeEqualHex,
 } from './utils.js';
 import { LinkWorkspaceDO, type BrelEnv } from './workspace-do.js';
@@ -330,6 +332,17 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'yopmail.fr',
   'yopmail.net',
 ]);
+
+function generateSixDigitCode(): string {
+  const buf = new Uint32Array(1);
+  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  let value = limit;
+  while (value >= limit) {
+    crypto.getRandomValues(buf);
+    value = buf[0] ?? 0;
+  }
+  return String(value % 1_000_000).padStart(6, '0');
+}
 
 function isDisposableEmail(email: unknown): boolean {
   if (typeof email !== 'string') return false;
@@ -849,6 +862,7 @@ app.get('/api/auth/me', async (c) => {
     oauthProviders: getOAuthProvidersInfo(c.env),
     billingConfigured: Boolean(resolveStripeBillingKey(c.env)),
     turnstileSiteKey: c.env.TURNSTILE_SITE_KEY?.trim() || '',
+    emailCodeEnabled: isEmailTransportConfigured(c.env),
     sandboxMode: isStripeSandboxMode(c.env) || isShopifySandboxEnabled(c.env),
     user: session?.user ?? null,
   });
@@ -966,6 +980,154 @@ app.post('/api/auth/login', async (c) => {
   if (!res.ok || !data.sessionToken) {
     return c.json({ ok: false, code: data.code, message: data.message || 'Invalid credentials.' }, res.status as 401);
   }
+  const mustVerify = Boolean(data.user?.requireMfaAlways);
+  const out = c.json({
+    ok: true,
+    user: data.user,
+    mfaRequired: mustVerify,
+    mfaEnrolled: Boolean(data.user?.mfaEnrolled),
+  });
+  out.headers.set(
+    'Set-Cookie',
+    buildCookieHeader(
+      SESSION_COOKIE,
+      data.sessionToken,
+      mustVerify ? PRE_MFA_SESSION_MAX_AGE : VERIFIED_SESSION_MAX_AGE,
+      isHttpsRequest(c.req.raw),
+    ),
+  );
+  return out;
+});
+
+app.post('/api/auth/email-code/start', async (c) => {
+  if (getAuthMode(c.env) !== 'app-auth') {
+    return c.json({ ok: false, message: 'Sign-in is managed by Cloudflare Access.' }, 403);
+  }
+  const ip = readClientIp(c.req.raw);
+  const ipRl = await enforceRateLimit(c.env, `otp-ip:${ip}`, 10, 10 * 60_000);
+  if (ipRl) return ipRl;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    name?: string;
+    turnstileToken?: string;
+  };
+  const email = String(body.email ?? '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 254) {
+    return c.json({ ok: false, code: 'INVALID_EMAIL', message: 'Enter a valid email address.' }, 400);
+  }
+  if (isDisposableEmail(email)) {
+    return c.json(
+      {
+        ok: false,
+        code: 'DISPOSABLE_EMAIL_BLOCKED',
+        message: 'Please use a personal or store email address rather than a disposable inbox.',
+      },
+      400,
+    );
+  }
+  const emailRl = await enforceRateLimit(c.env, `otp-em:${email}`, 5, 10 * 60_000);
+  if (emailRl) return emailRl;
+
+  const humanOk = await verifyTurnstileToken(c.env, body.turnstileToken, ip);
+  if (!humanOk) {
+    return c.json(
+      { ok: false, code: 'BOT_CHECK_FAILED', message: 'Please complete the quick security check and try again.' },
+      400,
+    );
+  }
+  if (!isEmailTransportConfigured(c.env)) {
+    return c.json(
+      { ok: false, code: 'EMAIL_NOT_CONFIGURED', message: 'Email sign in codes are not available right now.' },
+      503,
+    );
+  }
+  const signingSecret = readSigningSecret(c.env);
+  if (!signingSecret) {
+    return c.json({ ok: false, code: 'AUTH_MISCONFIGURED', message: 'Authentication is temporarily unavailable.' }, 503);
+  }
+
+  const code = generateSixDigitCode();
+  const codeHash = await sha256Hex(`${signingSecret}:email-otp:${email}:${code}`);
+  const issueRes = await authStoreFetch(c.env, '/auth-store/email-otp/issue', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      name: typeof body.name === 'string' ? body.name.trim().slice(0, 60) : '',
+      codeHash,
+      ttlSeconds: 600,
+    }),
+  });
+  if (!issueRes.ok) {
+    const errData = (await issueRes.json().catch(() => ({}))) as { code?: string; message?: string };
+    return c.json({ ok: false, code: errData.code, message: errData.message || 'Could not start sign in.' }, issueRes.status as 400);
+  }
+
+  try {
+    await sendSignInCodeEmail(c.env, { to: email, code, appHost: readAppHost(c.env) });
+  } catch (err) {
+    console.error('email-code delivery failed:', err instanceof Error ? err.message : String(err));
+    return c.json(
+      {
+        ok: false,
+        code: 'EMAIL_DELIVERY_FAILED',
+        message: 'Could not send the sign in code right now. Please try again or use Google or password.',
+      },
+      502,
+    );
+  }
+
+  return c.json({ ok: true, expiresInSeconds: 600 });
+});
+
+app.post('/api/auth/email-code/verify', async (c) => {
+  if (getAuthMode(c.env) !== 'app-auth') {
+    return c.json({ ok: false, message: 'Sign-in is managed by Cloudflare Access.' }, 403);
+  }
+  const ip = readClientIp(c.req.raw);
+  const rl = await enforceRateLimit(c.env, `otp-verify:${ip}`, 20, 10 * 60_000);
+  if (rl) return rl;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    code?: string;
+  };
+  const email = String(body.email ?? '').trim().toLowerCase();
+  const code = String(body.code ?? '').replace(/\s+/g, '');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^\d{6}$/.test(code)) {
+    return c.json(
+      { ok: false, code: 'INVALID_CODE_FORMAT', message: 'Enter your email and the 6 digit code.' },
+      400,
+    );
+  }
+  const signingSecret = readSigningSecret(c.env);
+  if (!signingSecret) {
+    return c.json({ ok: false, code: 'AUTH_MISCONFIGURED', message: 'Authentication is temporarily unavailable.' }, 503);
+  }
+
+  const codeHash = await sha256Hex(`${signingSecret}:email-otp:${email}:${code}`);
+  const res = await authStoreFetch(c.env, '/auth-store/email-otp/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      codeHash,
+      ...getSessionMeta(c.req.raw),
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    user?: SessionUser;
+    sessionToken?: string;
+    code?: string;
+    message?: string;
+  };
+  if (!res.ok || !data.sessionToken) {
+    return c.json(
+      { ok: false, code: data.code, message: data.message || 'That code is invalid or expired.' },
+      res.status as 400,
+    );
+  }
+
   const mustVerify = Boolean(data.user?.requireMfaAlways);
   const out = c.json({
     ok: true,

@@ -2566,4 +2566,170 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(shortTerms.status).toBe(302);
     expect(shortTerms.headers.get('Location')).toBe('https://getbrel.com/terms');
   });
+
+  it('supports passwordless 6-digit email sign-in codes with rate/attempt limits and single-use verification', async () => {
+    const sent: Array<{ to: string; subject: string; text: string; html: string; code: string }> = [];
+    const baseEnv = createMemoryWorkspaceEnv('otp-signing-secret', {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+    const envNoEmail = { ...baseEnv };
+    const env = {
+      ...baseEnv,
+      __TEST_SEND_EMAIL: async (msg: { to: string; subject: string; text: string; html: string; code: string }) => {
+        sent.push(msg);
+      },
+    };
+
+    // 1. /api/auth/me reflects email transport availability
+    const meOff = (await (await app.request('https://getbrel.com/api/auth/me', {}, envNoEmail)).json()) as {
+      emailCodeEnabled: boolean;
+    };
+    expect(meOff.emailCodeEnabled).toBe(false);
+
+    const meOn = (await (await app.request('https://getbrel.com/api/auth/me', {}, env)).json()) as {
+      emailCodeEnabled: boolean;
+    };
+    expect(meOn.emailCodeEnabled).toBe(true);
+
+    // 2. Blocks disposable inbox domains
+    const dispRes = await app.request(
+      'https://getbrel.com/api/auth/email-code/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'bot@mailinator.com' }),
+      },
+      env,
+    );
+    expect(dispRes.status).toBe(400);
+    expect(((await dispRes.json()) as { code: string }).code).toBe('DISPOSABLE_EMAIL_BLOCKED');
+    expect(sent.length).toBe(0);
+
+    // 3. Sends a 6-digit numeric code
+    const start1 = await app.request(
+      'https://getbrel.com/api/auth/email-code/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', name: 'Maya Chen' }),
+      },
+      env,
+    );
+    expect(start1.status).toBe(200);
+    expect(sent.length).toBe(1);
+    const code1 = sent[0]!.code;
+    expect(code1).toMatch(/^\d{6}$/);
+    expect(sent[0]!.to).toBe('shop@brand.example');
+    expect(sent[0]!.subject).toContain(code1);
+
+    // 4. Five wrong attempts invalidate the challenge
+    const wrongCode = code1 === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i += 1) {
+      const bad = await app.request(
+        'https://getbrel.com/api/auth/email-code/verify',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+          body: JSON.stringify({ email: 'shop@brand.example', code: wrongCode }),
+        },
+        env,
+      );
+      expect(bad.status).toBe(400);
+    }
+    const fifthBad = await app.request(
+      'https://getbrel.com/api/auth/email-code/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', code: wrongCode }),
+      },
+      env,
+    );
+    expect(fifthBad.status).toBe(429);
+    expect(((await fifthBad.json()) as { code: string }).code).toBe('TOO_MANY_CODE_ATTEMPTS');
+
+    // Old correct code is now dead after lockout
+    const deadCorrect = await app.request(
+      'https://getbrel.com/api/auth/email-code/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', code: code1 }),
+      },
+      env,
+    );
+    expect(deadCorrect.status).toBe(400);
+
+    // 5. Fresh code creates verified user & session cookie
+    const start2 = await app.request(
+      'https://getbrel.com/api/auth/email-code/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', name: 'Maya Chen' }),
+      },
+      env,
+    );
+    expect(start2.status).toBe(200);
+    const code2 = sent[1]!.code;
+    const okRes = await app.request(
+      'https://getbrel.com/api/auth/email-code/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', code: code2 }),
+      },
+      env,
+    );
+    expect(okRes.status).toBe(200);
+    const cookieHeader = okRes.headers.get('Set-Cookie') ?? '';
+    expect(cookieHeader).toContain('brel_session=');
+    const okData = (await okRes.json()) as { ok: boolean; user: { id: string; name: string; workspaceSlug: string } };
+    expect(okData.user.name).toBe('Maya Chen');
+
+    const meAuthed = (await (
+      await app.request('https://getbrel.com/api/auth/me', { headers: { Cookie: cookieHeader.split(';')[0]! } }, env)
+    ).json()) as { authenticated: boolean; user: { id: string } };
+    expect(meAuthed.authenticated).toBe(true);
+    expect(meAuthed.user.id).toBe(okData.user.id);
+
+    // 6. Code cannot be reused
+    const reuseRes = await app.request(
+      'https://getbrel.com/api/auth/email-code/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', code: code2 }),
+      },
+      env,
+    );
+    expect(reuseRes.status).toBe(400);
+
+    // 7. Subsequent code signs back into the exact same user & workspace
+    const start3 = await app.request(
+      'https://getbrel.com/api/auth/email-code/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example' }),
+      },
+      env,
+    );
+    expect(start3.status).toBe(200);
+    const againRes = await app.request(
+      'https://getbrel.com/api/auth/email-code/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://getbrel.com' },
+        body: JSON.stringify({ email: 'shop@brand.example', code: sent[2]!.code }),
+      },
+      env,
+    );
+    expect(againRes.status).toBe(200);
+    const againData = (await againRes.json()) as { user: { id: string; workspaceSlug: string } };
+    expect(againData.user.id).toBe(okData.user.id);
+    expect(againData.user.workspaceSlug).toBe(okData.user.workspaceSlug);
+  });
 });

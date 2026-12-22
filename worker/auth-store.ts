@@ -9,7 +9,7 @@ import {
   verifyTotpCode,
 } from './auth-crypto.js';
 import type { ActiveSessionSummary, PasskeySummary, SessionUser } from './types.js';
-import { generateRandomSlug, sanitizeWorkspaceSlug, sha256Hex } from './utils.js';
+import { generateRandomSlug, sanitizeWorkspaceSlug, sha256Hex, timingSafeEqualHex } from './utils.js';
 
 const SESSION_TTL_MS = 7 * 86400_000;
 const PRE_MFA_TTL_MS = 15 * 60_000;
@@ -1134,6 +1134,168 @@ export async function handleAuthStoreRequest(
     }
     sql.exec(`DELETE FROM auth_passkeys WHERE credential_id = ? AND user_id = ?`, credId, userId);
     return Response.json({ ok: true });
+  }
+
+  if (path === '/auth-store/email-otp/issue' && request.method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as {
+      email?: string;
+      name?: string;
+      codeHash?: string;
+      ttlSeconds?: number;
+    };
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const codeHash = String(body.codeHash ?? '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^[0-9a-f]{64}$/i.test(codeHash)) {
+      return Response.json(
+        { ok: false, code: 'INVALID_OTP_REQUEST', message: 'Enter a valid email address.' },
+        { status: 400 },
+      );
+    }
+    const ttlSec = Math.max(60, Math.min(900, Number(body.ttlSeconds) || 600));
+    const expiresAt = new Date(Date.now() + ttlSec * 1000).toISOString();
+    const challengeId = `email-otp:${await sha256Hex(email)}`;
+    const name = typeof body.name === 'string' && body.name.trim().length > 0 ? body.name.trim().slice(0, 60) : '';
+    sql.exec(
+      `INSERT INTO auth_challenges (id, kind, user_id, payload_json, expires_at) VALUES (?, 'email_otp', '', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET kind = 'email_otp', user_id = '', payload_json = excluded.payload_json, expires_at = excluded.expires_at`,
+      challengeId,
+      JSON.stringify({ email, name, codeHash: codeHash.toLowerCase(), attempts: 0 }),
+      expiresAt,
+    );
+    return Response.json({ ok: true, expiresAt });
+  }
+
+  if (path === '/auth-store/email-otp/verify' && request.method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as {
+      email?: string;
+      codeHash?: string;
+      ip?: string;
+      userAgent?: string;
+    };
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const codeHash = String(body.codeHash ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^[0-9a-f]{64}$/.test(codeHash)) {
+      return Response.json(
+        { ok: false, code: 'INVALID_OR_EXPIRED_CODE', message: 'That code is invalid or expired. Request a new code.' },
+        { status: 400 },
+      );
+    }
+    const challengeId = `email-otp:${await sha256Hex(email)}`;
+    const row = sql
+      .exec(`SELECT * FROM auth_challenges WHERE id = ? AND kind = 'email_otp' LIMIT 1`, challengeId)
+      .toArray()[0];
+    if (!row) {
+      return Response.json(
+        { ok: false, code: 'INVALID_OR_EXPIRED_CODE', message: 'That code is invalid or expired. Request a new code.' },
+        { status: 400 },
+      );
+    }
+    if (Date.parse(String(row.expires_at)) <= Date.now()) {
+      sql.exec(`DELETE FROM auth_challenges WHERE id = ?`, challengeId);
+      return Response.json(
+        { ok: false, code: 'INVALID_OR_EXPIRED_CODE', message: 'That code expired. Request a new code.' },
+        { status: 400 },
+      );
+    }
+    let payload: { email?: string; name?: string; codeHash?: string; attempts?: number } = {};
+    try {
+      payload = JSON.parse(String(row.payload_json)) as typeof payload;
+    } catch {
+      payload = {};
+    }
+    const storedHash = String(payload.codeHash ?? '').toLowerCase();
+    const attempts = Number(payload.attempts ?? 0);
+    if (!storedHash || !timingSafeEqualHex(storedHash, codeHash)) {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= 5) {
+        sql.exec(`DELETE FROM auth_challenges WHERE id = ?`, challengeId);
+        return Response.json(
+          { ok: false, code: 'TOO_MANY_CODE_ATTEMPTS', message: 'Too many incorrect codes. Please request a new one.' },
+          { status: 429 },
+        );
+      }
+      sql.exec(
+        `UPDATE auth_challenges SET payload_json = ? WHERE id = ?`,
+        JSON.stringify({ ...payload, attempts: nextAttempts }),
+        challengeId,
+      );
+      return Response.json(
+        { ok: false, code: 'INVALID_OR_EXPIRED_CODE', message: 'Incorrect code. Please check your email and try again.' },
+        { status: 400 },
+      );
+    }
+
+    // Single-use delete before creating or verifying account.
+    sql.exec(`DELETE FROM auth_challenges WHERE id = ?`, challengeId);
+
+    const byEmail = sql
+      .exec(`SELECT * FROM auth_users WHERE LOWER(email) = LOWER(?) LIMIT 1`, email)
+      .toArray()[0];
+    let userRow: Record<string, SqlStorageValue>;
+    let created = false;
+    if (byEmail) {
+      if (Number(byEmail.email_verified) === 0) {
+        if (getUserMfaEnrolled(sql, byEmail)) {
+          return Response.json(
+            {
+              ok: false,
+              code: 'UNVERIFIED_MFA_CONFLICT',
+              message:
+                'An unverified account with that email already has MFA enrolled. Sign in with password or contact support.',
+            },
+            { status: 409 },
+          );
+        }
+        sql.exec(`DELETE FROM auth_sessions WHERE user_id = ?`, String(byEmail.id));
+        sql.exec(
+          `UPDATE auth_users SET password_hash = NULL, email_verified = 1, updated_at = ? WHERE id = ?`,
+          nowIso,
+          String(byEmail.id),
+        );
+        userRow = sql.exec(`SELECT * FROM auth_users WHERE id = ? LIMIT 1`, String(byEmail.id)).toArray()[0]!;
+      } else {
+        userRow = byEmail;
+      }
+    } else {
+      created = true;
+      const userId = `usr_${generateRandomSlug(10)}`;
+      const workspaceSlug = `u-${(await sha256Hex(userId)).slice(0, 16)}`;
+      const displayName =
+        typeof payload.name === 'string' && payload.name.trim().length > 0
+          ? payload.name.trim().slice(0, 60)
+          : defaultNameFromEmail(email);
+      sql.exec(
+        `INSERT INTO auth_users (
+          id, email, email_verified, name, password_hash, workspace_slug,
+          totp_enabled, totp_last_step, created_at, updated_at
+        ) VALUES (?, ?, 1, ?, NULL, ?, 0, 0, ?, ?)`,
+        userId,
+        email,
+        displayName,
+        workspaceSlug,
+        nowIso,
+        nowIso,
+      );
+      userRow = sql.exec(`SELECT * FROM auth_users WHERE id = ? LIMIT 1`, userId).toArray()[0]!;
+    }
+
+    const workspaceSlug = String(userRow.workspace_slug);
+    const session = await createSession(sql, {
+      userId: String(userRow.id),
+      workspaceSlug,
+      mfaVerified: false,
+      longLived: Number(userRow.require_mfa_always) !== 1,
+      amr: ['email_otp'],
+      ip: body.ip,
+      userAgent: body.userAgent,
+    });
+    const user = buildSessionUser(sql, userRow, {
+      workspace_slug: workspaceSlug,
+      mfa_verified: 0,
+      amr_json: JSON.stringify(['email_otp']),
+      expires_at: session.expiresAt,
+    });
+    return Response.json({ ok: true, user, sessionToken: session.sessionToken, created });
   }
 
   return Response.json({ ok: false, code: 'NOT_FOUND', message: 'Auth store route not found.' }, { status: 404 });

@@ -70,6 +70,7 @@ function AuthenticatedApp() {
   const [authMode, setAuthMode] = useState<AuthMode>('app-auth');
   const [oauthProviders, setOauthProviders] = useState<OAuthProvidersInfo | undefined>(undefined);
   const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
+  const [emailCodeEnabled, setEmailCodeEnabled] = useState(false);
   const [sandboxMode, setSandboxMode] = useState(false);
   const [shortHost, setShortHost] = useState('');
   const [displayShortHost, setDisplayShortHost] = useState('brel.cc');
@@ -170,6 +171,7 @@ function AuthenticatedApp() {
       if (meRes.authMode) setAuthMode(meRes.authMode);
       if (meRes.oauthProviders) setOauthProviders(meRes.oauthProviders);
       if (meRes.turnstileSiteKey !== undefined) setTurnstileSiteKey(meRes.turnstileSiteKey);
+      if (meRes.emailCodeEnabled !== undefined) setEmailCodeEnabled(meRes.emailCodeEnabled);
       if (meRes.shortHost !== undefined) setShortHost(meRes.shortHost);
       if (meRes.displayShortHost) setDisplayShortHost(meRes.displayShortHost);
       if (meRes.cnameTarget) setCnameTarget(meRes.cnameTarget);
@@ -282,6 +284,7 @@ function AuthenticatedApp() {
         authMode={authMode}
         oauthProviders={oauthProviders}
         turnstileSiteKey={turnstileSiteKey}
+        emailCodeEnabled={emailCodeEnabled}
         sandboxMode={sandboxMode}
         connectionError={connectionError}
         initialError={initialAuthError}

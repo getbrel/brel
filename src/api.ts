@@ -222,6 +222,7 @@ export async function fetchMe(): Promise<{
   oauthProviders?: OAuthProvidersInfo;
   billingConfigured?: boolean;
   turnstileSiteKey?: string;
+  emailCodeEnabled?: boolean;
   sandboxMode?: boolean;
   user: SessionUser | null;
 }> {
@@ -253,6 +254,27 @@ export async function loginWithPassword(payload: {
   turnstileToken?: string;
 }): Promise<{ ok: boolean; user: SessionUser; mfaRequired: boolean; mfaEnrolled: boolean }> {
   return requestJson('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function requestEmailSignInCode(payload: {
+  email: string;
+  name?: string;
+  turnstileToken?: string;
+}): Promise<{ ok: boolean; expiresInSeconds: number }> {
+  return requestJson('/api/auth/email-code/start', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function verifyEmailSignInCode(payload: {
+  email: string;
+  code: string;
+}): Promise<{ ok: boolean; user: SessionUser; mfaRequired: boolean; mfaEnrolled: boolean }> {
+  return requestJson('/api/auth/email-code/verify', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

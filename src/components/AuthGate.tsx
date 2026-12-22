@@ -7,6 +7,8 @@ import {
   finishPasskeyAuth,
   loginWithPassword,
   registerWithEmail,
+  requestEmailSignInCode,
+  verifyEmailSignInCode,
   type AuthMode,
   type OAuthProvidersInfo,
   type SessionUser,
@@ -36,6 +38,7 @@ interface AuthGateProps {
   authMode: AuthMode;
   oauthProviders?: OAuthProvidersInfo;
   turnstileSiteKey?: string;
+  emailCodeEnabled?: boolean;
   sandboxMode?: boolean;
   connectionError?: string | null;
   initialError?: string | null;
@@ -174,6 +177,7 @@ export function AuthGate({
   authMode,
   oauthProviders,
   turnstileSiteKey,
+  emailCodeEnabled,
   connectionError,
   initialError,
   onRetryConnection,
@@ -189,6 +193,9 @@ export function AuthGate({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [emailMethod, setEmailMethod] = useState<'code' | 'password'>(emailCodeEnabled ? 'code' : 'password');
+  const [otpStep, setOtpStep] = useState<'request' | 'verify'>('request');
+  const [otpCode, setOtpCode] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [busy, setBusy] = useState<'email' | 'passkey' | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -262,12 +269,43 @@ export function AuthGate({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    const usingCode = Boolean(emailCodeEnabled && emailMethod === 'code');
+
+    if (usingCode && otpStep === 'verify') {
+      const cleanCode = otpCode.replace(/\s+/g, '');
+      if (!/^\d{6}$/.test(cleanCode)) {
+        setError('Enter the 6 digit code from your email.');
+        return;
+      }
+      setBusy('email');
+      try {
+        const res = await verifyEmailSignInCode({ email, code: cleanCode });
+        onSignedIn(res.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'That code is invalid or expired.');
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
     if (turnstileSiteKey?.trim() && !turnstileToken) {
       setError('Please complete the quick security check below.');
       return;
     }
     setBusy('email');
     try {
+      if (usingCode) {
+        await requestEmailSignInCode({
+          email,
+          name: mode === 'signup' ? name.trim() || undefined : undefined,
+          turnstileToken: turnstileToken || undefined,
+        });
+        resetTurnstile();
+        setOtpCode('');
+        setOtpStep('verify');
+        return;
+      }
       const res =
         mode === 'signup'
           ? await registerWithEmail({
@@ -463,6 +501,8 @@ export function AuthGate({
                     className={`brel-tab-btn ${mode === 'signup' ? 'active' : ''}`}
                     onClick={() => {
                       setMode('signup');
+                      setOtpStep('request');
+                      setOtpCode('');
                       setError(null);
                     }}
                   >
@@ -476,6 +516,8 @@ export function AuthGate({
                     className={`brel-tab-btn ${mode === 'signin' ? 'active' : ''}`}
                     onClick={() => {
                       setMode('signin');
+                      setOtpStep('request');
+                      setOtpCode('');
                       setError(null);
                     }}
                   >
@@ -548,69 +590,181 @@ export function AuthGate({
                 <div className="brel-divider">or continue with email</div>
 
                 <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 11 }}>
-                  {mode === 'signup' && (
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="auth-name">
-                        Your name
-                      </label>
-                      <input
-                        id="auth-name"
-                        className="input"
-                        type="text"
-                        placeholder="Alex Rivera"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        autoComplete="name"
-                      />
-                    </div>
+                  {emailCodeEnabled && emailMethod === 'code' && otpStep === 'verify' ? (
+                    <>
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: 'var(--emerald-bg)',
+                          color: 'var(--emerald)',
+                          fontSize: 13,
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        We sent a 6 digit code to <strong>{email}</strong>. Enter it within 10 minutes.
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="auth-otp-code">
+                          6 digit sign in code
+                        </label>
+                        <input
+                          id="auth-otp-code"
+                          className="input mono"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          required
+                          maxLength={6}
+                          placeholder="123456"
+                          value={otpCode}
+                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          style={{ textAlign: 'center', fontSize: 22, letterSpacing: '0.28em', fontWeight: 700 }}
+                        />
+                      </div>
+                      <button id="auth-otp-verify-btn" className="brel-submit-btn" type="submit" disabled={busy !== null}>
+                        {busy === 'email' ? 'Checking code…' : 'Verify and continue'}
+                      </button>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOtpStep('request');
+                            setOtpCode('');
+                            setError(null);
+                          }}
+                          style={{
+                            border: 0,
+                            background: 'transparent',
+                            color: 'var(--emerald)',
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            padding: 0,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Send a new code
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOtpStep('request');
+                            setOtpCode('');
+                            setEmail('');
+                            setError(null);
+                          }}
+                          style={{
+                            border: 0,
+                            background: 'transparent',
+                            color: 'var(--ink-muted)',
+                            fontSize: 12.5,
+                            padding: 0,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Use a different email
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {mode === 'signup' && (
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="auth-name">
+                            Your name
+                          </label>
+                          <input
+                            id="auth-name"
+                            className="input"
+                            type="text"
+                            placeholder="Alex Rivera"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            autoComplete="name"
+                          />
+                        </div>
+                      )}
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="auth-email">
+                          Email address
+                        </label>
+                        <input
+                          id="auth-email"
+                          className="input"
+                          type="email"
+                          required
+                          placeholder="you@yourstore.com"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          autoComplete="email"
+                        />
+                      </div>
+
+                      {(!emailCodeEnabled || emailMethod === 'password') && (
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="auth-password">
+                            Password
+                          </label>
+                          <input
+                            id="auth-password"
+                            className="input"
+                            type="password"
+                            required
+                            minLength={mode === 'signup' ? 10 : 1}
+                            placeholder={mode === 'signup' ? 'At least 10 characters' : 'Your password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                          />
+                        </div>
+                      )}
+
+                      {turnstileSiteKey?.trim() && (
+                        <div ref={turnstileRef} style={{ minHeight: 65, display: 'flex', justifyContent: 'center' }} />
+                      )}
+
+                      <button id="auth-submit-btn" className="brel-submit-btn" type="submit" disabled={busy !== null}>
+                        {emailCodeEnabled && emailMethod === 'code'
+                          ? busy === 'email'
+                            ? 'Sending code…'
+                            : 'Email me a 6 digit code'
+                          : busy === 'email'
+                            ? mode === 'signup'
+                              ? 'Creating account…'
+                              : 'Signing in…'
+                            : mode === 'signup'
+                              ? 'Start 14 day free trial'
+                              : 'Sign in'}
+                      </button>
+
+                      {emailCodeEnabled && (
+                        <button
+                          id="auth-toggle-email-method"
+                          type="button"
+                          onClick={() => {
+                            setEmailMethod((prev) => (prev === 'code' ? 'password' : 'code'));
+                            setOtpStep('request');
+                            setOtpCode('');
+                            setError(null);
+                          }}
+                          style={{
+                            border: 0,
+                            background: 'transparent',
+                            color: 'var(--ink-secondary)',
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            padding: '2px 0',
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                            justifySelf: 'center',
+                          }}
+                        >
+                          {emailMethod === 'code' ? 'Use password instead' : 'Use 6 digit email code instead'}
+                        </button>
+                      )}
+                    </>
                   )}
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="auth-email">
-                      Email address
-                    </label>
-                    <input
-                      id="auth-email"
-                      className="input"
-                      type="email"
-                      required
-                      placeholder="you@yourstore.com"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      autoComplete="email"
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="auth-password">
-                      Password
-                    </label>
-                    <input
-                      id="auth-password"
-                      className="input"
-                      type="password"
-                      required
-                      minLength={mode === 'signup' ? 10 : 1}
-                      placeholder={mode === 'signup' ? 'At least 10 characters' : 'Your password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                    />
-                  </div>
-
-                  {turnstileSiteKey?.trim() && (
-                    <div ref={turnstileRef} style={{ minHeight: 65, display: 'flex', justifyContent: 'center' }} />
-                  )}
-
-                  <button id="auth-submit-btn" className="brel-submit-btn" type="submit" disabled={busy !== null}>
-                    {busy === 'email'
-                      ? mode === 'signup'
-                        ? 'Creating account…'
-                        : 'Signing in…'
-                      : mode === 'signup'
-                        ? 'Start 14 day free trial'
-                        : 'Sign in'}
-                  </button>
                 </form>
 
                 <div className="brel-trust-strip">

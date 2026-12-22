@@ -60,6 +60,19 @@ export interface BrelEnv extends BaseWorkerEnv {
   SHOPIFY_PUBLIC_BASE?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  RESEND_API_KEY?: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: string;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
+  SMTP_FROM?: string;
+  __TEST_SEND_EMAIL?: (msg: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    code: string;
+  }) => Promise<void> | void;
 }
 
 function isAllowedProductionDestinationUrl(raw: unknown, appHost?: string, shortHost?: string): boolean {
