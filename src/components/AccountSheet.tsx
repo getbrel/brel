@@ -447,7 +447,7 @@ export function AccountSheet({
               </div>
               <div className="field-group">
                 <label className="field-label" htmlFor="sheet-cookie-days">
-                  Remember clicks for (days)
+                  First-purchase click window (days, default 90 · max 365)
                 </label>
                 <input
                   id="sheet-cookie-days"
@@ -458,6 +458,9 @@ export function AccountSheet({
                   value={cookieDays}
                   onChange={(e) => setCookieDays(Number(e.target.value) || 90)}
                 />
+                <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                  Your click and sales history is kept all-time, and repeat orders or renewals stay matched for life.
+                </span>
               </div>
               <div className="field-group">
                 <label className="field-label" htmlFor="sheet-cookie-domain">
@@ -506,8 +509,9 @@ export function AccountSheet({
                   What if someone clicks on their phone and buys on a laptop later?
                 </strong>
                 <span style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-                  Brel remembers visitors for 90 days and also matches returning customers and backup discount codes
-                  across Shopify and Stripe, so you still get credit for the sale.
+                  Brel remembers new visitors for 90 days by default (adjustable up to 1 year in Settings) and matches
+                  returning customers, renewals, and backup discount codes across Shopify and Stripe for life, so the
+                  sale still counts.
                 </span>
               </div>
               <div className="surface-card-tight">

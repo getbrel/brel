@@ -191,7 +191,7 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Up to 25,000 tracked clicks every month</span>
+              <span>25,000 included clicks every month (never pauses during spikes)</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
@@ -203,7 +203,7 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Ninety day tracking, shareable partner reports, and Copilot ({agentKeyCount} active)</span>
+              <span>All time history, lifetime repeat renewals, shareable partner reports, and Copilot ({agentKeyCount} active)</span>
             </div>
           </div>
 
@@ -270,7 +270,7 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Up to 250,000 tracked clicks every month</span>
+              <span>250,000 included clicks every month (never pauses during spikes)</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
@@ -278,7 +278,7 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Everything in Pro with team access and higher order volume</span>
+              <span>Everything in Pro with all time history, team access, and higher order volume</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
@@ -318,6 +318,30 @@ export function BillingView({
             </button>
           )}
         </div>
+      </div>
+
+      <div
+        className="surface-card-tight"
+        style={{
+          marginTop: 16,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ fontSize: 13.5, color: 'var(--ink-secondary)', maxWidth: 680 }}>
+          <strong style={{ color: 'var(--ink)' }}>Tracking never stops during a viral spike.</strong>{' '}
+          Your links keep redirecting and every order still counts. We only reach out to step up if you stay above your
+          included volume across two billing cycles. Need 1M+ clicks/mo or more custom domains?
+        </div>
+        <a
+          href="mailto:support@getbrel.com?subject=Brel%20Scale%20Plan"
+          className="btn btn-secondary btn-sm"
+        >
+          Ask about Scale
+        </a>
       </div>
     </div>
   );

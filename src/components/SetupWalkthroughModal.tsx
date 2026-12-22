@@ -296,7 +296,7 @@ export function SetupWalkthroughModal({
                   You&apos;re live!
                 </h3>
                 <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                  Share <code>brel.cc/{previewSlug}</code> anywhere — clicks and sales are tracked automatically for 90 days. Want to pull in recent orders now?
+                  Share <code>brel.cc/{previewSlug}</code> anywhere — clicks, sales, and repeat renewals are tracked automatically with all-time history (90-day default click window, adjustable up to 1 year in Settings). Want to pull in recent orders now?
                 </p>
               </div>
               <div className="form-2col">

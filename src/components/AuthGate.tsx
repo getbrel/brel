@@ -155,7 +155,7 @@ const STORIES: Record<
         ['Thursday · Order on desktop', 'Laptop', false],
         ['Result', 'Matched to your link', true],
       ],
-      body: 'Followers rarely buy inside the social app. Your link stays matched for ninety days across phone and desktop.',
+      body: 'Followers rarely buy inside the social app. Your link stays matched for 90 days by default (up to 1 year in settings), and repeat orders count for life.',
     },
     {
       badge: 'Sample link',
@@ -804,8 +804,8 @@ export function AuthGate({
                 <span>Connects directly to Shopify or Stripe so taxes and refunds come out automatically.</span>
               </div>
               <div className="brel-fact-card">
-                <strong>Ninety day memory</strong>
-                <span>Keeps sales tied to your link across iPhone, Safari, and delayed desktop checkouts.</span>
+                <strong>All time sales history</strong>
+                <span>Keep every click, order, and repeat renewal forever, with an adjustable click window up to 1 year.</span>
               </div>
               <div className="brel-fact-card">
                 <strong>Fair monthly price</strong>
@@ -860,10 +860,10 @@ export function AuthGate({
                 </div>
                 <ul className="brel-price-list">
                   <li>14 day free trial · $0 due today</li>
-                  <li>Up to 25,000 tracked clicks every month</li>
+                  <li>25,000 included clicks every month (never stops during a spike)</li>
                   <li>Your own brand domain with automatic HTTPS</li>
                   <li>Shopify and Stripe net sales after tax and refunds</li>
-                  <li>Ninety day tracking and shareable partner reports</li>
+                  <li>All time sales history, lifetime renewals, and shareable partner reports</li>
                 </ul>
               </div>
 
@@ -877,15 +877,25 @@ export function AuthGate({
                 </div>
                 <ul className="brel-price-list">
                   <li>14 day free trial · $0 due today</li>
-                  <li>Up to 250,000 tracked clicks every month</li>
+                  <li>250,000 included clicks every month (never stops during a spike)</li>
                   <li>Up to 5 custom brand domains and team access</li>
-                  <li>Everything in Pro with higher order volume</li>
+                  <li>Everything in Pro with all time history and higher order volume</li>
                   <li>Priority email support</li>
                 </ul>
               </div>
             </div>
 
             <div className="brel-compare-bar">
+              <span>
+                <strong>Tracking never stops during a viral spike.</strong> Links stay live and every sale still counts.
+                Need 1M+ clicks a month or more custom domains? Ask about Scale plans.
+              </span>
+              <a href="mailto:support@getbrel.com?subject=Brel%20Scale%20Plan" style={{ color: 'var(--emerald)', fontWeight: 700, textDecoration: 'none' }}>
+                Contact Scale sales
+              </a>
+            </div>
+
+            <div className="brel-compare-bar" style={{ marginTop: 12 }}>
               <span>
                 <strong>Why no free forever plan:</strong> Keeping spammers and bots off brel.cc protects link trust
                 and speed for real stores and creators.

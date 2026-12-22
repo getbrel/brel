@@ -421,7 +421,7 @@ export function AnalyticsView({
                     {pct}% of your clicks are on iPhone / Safari
                   </strong>
                   <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                    Connect <code className="mono">go.yourbrand.com</code> to turn on first-party 90-day tracking so Safari doesn&apos;t drop mobile sales.
+                    Connect <code className="mono">go.yourbrand.com</code> to turn on first-party click memory (up to 1 year) so Safari doesn&apos;t drop mobile sales.
                   </span>
                 </div>
                 <button type="button" className="btn btn-primary btn-sm" onClick={onOpenDomains}>
@@ -699,7 +699,7 @@ export function AnalyticsView({
                       {selectedSale
                         ? `${selectedSale.paymentProcessor === 'shopify' ? 'Shopify Order' : 'Stripe Order'} ${selectedSale.shopifyOrderId ? `#${selectedSale.shopifyOrderId}` : selectedSale.invoiceId || selectedSale.id} · ${formatCurrency(selectedSale.netAmountCents)} after tax (${formatMatchReason(selectedSale.attributionSource)})`
                         : selectedLinkRecord
-                          ? `Sends visitors to ${selectedLinkRecord.url} · 90-day sales tracking active`
+                          ? `Sends visitors to ${selectedLinkRecord.url} · Sales & renewal tracking active`
                           : 'Counting clicks and sales automatically'}
                     </span>
                   </div>

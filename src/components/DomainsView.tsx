@@ -180,7 +180,7 @@ export function DomainsView({
           <div className="eyebrow">Managed Brand Domains</div>
           <h1 className="page-title">Use your own domain</h1>
           <p className="page-subtitle">
-            Point one CNAME record to Brel. We handle automatic SSL, fast redirects, and first-party 90-day cookies so Safari &amp; iPhone sales aren&apos;t lost.
+            Point one CNAME record to Brel. We handle automatic SSL, fast redirects, and first-party cookies (default 90 days, up to 1 year) so Safari &amp; iPhone sales aren&apos;t lost.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -387,7 +387,7 @@ export function DomainsView({
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
                       {dom.status === 'active'
-                        ? `${dom.linkCount} links · Automatic HTTPS on · 90-day Safari tracking ready`
+                        ? `${dom.linkCount} links · Automatic HTTPS on · First-party Safari tracking ready`
                         : 'Still updating — usually takes 2–10 minutes after saving your CNAME row.'}
                     </div>
                   </div>

@@ -332,7 +332,7 @@ export function LinkBuilderModal({
                 </div>
                 <div className="mono truncate" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
                   {displayLink}
-                  {promoCode.trim() ? ` · Discount code ${promoCode.trim()} saved` : ' · 90-day sales tracking on'}
+                  {promoCode.trim() ? ` · Discount code ${promoCode.trim()} saved` : ' · Sales & renewal tracking on'}
                 </div>
               </div>
 

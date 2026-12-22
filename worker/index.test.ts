@@ -2552,6 +2552,9 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(termsHtml).toContain('$288/yr');
     expect(termsHtml).toContain('$79/mo');
     expect(termsHtml).toContain('$780/yr');
+    expect(termsHtml).toContain('all-time');
+    expect(termsHtml).toContain('never pauses during traffic spikes');
+    expect(termsHtml).toContain('Scale');
     expect(termsHtml).toContain('support@getbrel.com');
     expect(termsHtml.toLowerCase()).toContain('phishing');
 

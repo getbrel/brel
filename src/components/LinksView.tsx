@@ -155,7 +155,7 @@ export function LinksView({
           <div className="eyebrow">Share anywhere</div>
           <h1 className="page-title">Your Links</h1>
           <p className="page-subtitle">
-            Short links that automatically track clicks and sales for 90 days.
+            Short links with all-time click and sales history, lifetime repeat renewal tracking, and an adjustable click window (default 90 days, up to 1 year).
           </p>
         </div>
         <div className="page-header-actions">

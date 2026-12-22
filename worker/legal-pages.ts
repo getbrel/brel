@@ -348,13 +348,18 @@ export function renderTermsHtml(): string {
       <div class="plan-grid">
         <div class="plan">
           <strong>Pro — $29/mo or $288/yr ($24/mo billed yearly)</strong>
-          <span>14-day free trial, up to 25,000 tracked clicks/mo, 1 custom brand domain with automatic HTTPS, 90-day Shopify and Stripe sales tracking, and shareable partner reports.</span>
+          <span>14-day free trial, 25,000 included clicks/mo, 1 custom brand domain with automatic HTTPS, all-time click and sales history, lifetime repeat order and renewal tracking (90-day default first-purchase click window, adjustable up to 1 year), and shareable partner reports.</span>
         </div>
         <div class="plan">
           <strong>Studio — $79/mo or $780/yr ($65/mo billed yearly)</strong>
-          <span>14-day free trial, up to 250,000 tracked clicks/mo, up to 5 custom brand domains, team access, higher order volume, and priority support.</span>
+          <span>14-day free trial, 250,000 included clicks/mo, up to 5 custom brand domains, all-time history, team access, higher order volume, and priority support.</span>
         </div>
       </div>
+      <p>
+        Links remain active and tracking never pauses during traffic spikes. If a workspace consistently exceeds its
+        included monthly click volume across two consecutive billing cycles, we may reach out to upgrade to Studio or
+        custom Scale pricing (1M+ clicks/mo via <a href="mailto:support@getbrel.com">support@getbrel.com</a>).
+      </p>
       <p>
         Prices exclude applicable sales taxes unless stated at checkout. Stripe handles payment processing and invoice
         receipts; Brel never stores full card numbers.
