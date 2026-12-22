@@ -302,8 +302,10 @@ export function DomainsView({
             <span className="field-label" style={{ marginBottom: 0 }}>Paste this one row in your domain settings</span>
             <div className="dns-grid">
               <div className="dns-cell">
-                <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Type</span>
-                <strong className="mono" style={{ fontSize: 12.5 }}>CNAME</strong>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>Type</div>
+                  <strong className="mono" style={{ fontSize: 12.5, display: 'block' }}>CNAME</strong>
+                </div>
               </div>
               <div className="dns-cell">
                 <div style={{ minWidth: 0 }}>
