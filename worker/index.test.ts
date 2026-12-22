@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { computePkceChallenge, generateTotpCode } from './auth-crypto.ts';
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
 import { verifyShopifyOAuthHmac } from './shopify-api.ts';
+import { verifyStripeAccount } from './stripe-api.ts';
 import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
 
 function base64UrlEncode(input: Uint8Array | string): string {
@@ -2731,5 +2732,52 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     const againData = (await againRes.json()) as { user: { id: string; workspaceSlug: string } };
     expect(againData.user.id).toBe(okData.user.id);
     expect(againData.user.workspaceSlug).toBe(okData.user.workspaceSlug);
+  });
+
+  it('accepts read-only Stripe restricted keys when /v1/account returns 403 and still rejects 401 or non-rk 403', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. Read-only rk_test_ key: /v1/account -> 403, /v1/checkout/sessions?limit=1 -> 200
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith('/v1/account')) {
+          return new Response(JSON.stringify({ error: { message: 'Permission denied' } }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (u.includes('/v1/checkout/sessions?limit=1')) {
+          return new Response(JSON.stringify({ data: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('unexpected', { status: 500 });
+      }) as typeof fetch;
+
+      const testAcct = await verifyStripeAccount('https://api.stripe.com', 'rk_test_mock_readonly');
+      expect(testAcct).toEqual({
+        id: 'restricted_key',
+        businessName: 'Stripe (Read-only)',
+        email: '',
+        livemode: false,
+      });
+
+      const liveAcct = await verifyStripeAccount('https://api.stripe.com', 'rk_live_mock_readonly');
+      expect(liveAcct.livemode).toBe(true);
+
+      // 2. Standard sk_ key returning 403 on /v1/account MUST still reject
+      await expect(verifyStripeAccount('https://api.stripe.com', 'sk_test_denied')).rejects.toThrow(/Permission denied/);
+
+      // 3. Invalid rk_ key returning 401 MUST still reject
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: { message: 'Invalid API Key provided' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      await expect(verifyStripeAccount('https://api.stripe.com', 'rk_test_bad')).rejects.toThrow(/Invalid API Key/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

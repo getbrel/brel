@@ -61,7 +61,9 @@ async function stripeRequest<T>(
     error?: { message?: string; code?: string };
   };
   if (!res.ok) {
-    throw new Error(data.error?.message || `Stripe API error (${res.status})`);
+    const err = new Error(data.error?.message || `Stripe API error (${res.status})`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -77,26 +79,46 @@ export async function verifyStripeAccount(
   baseUrl: string,
   apiKey: string,
 ): Promise<StripeAccountInfo> {
-  const acct = await stripeRequest<{
-    id?: string;
-    business_profile?: { name?: string };
-    settings?: { dashboard?: { display_name?: string } };
-    email?: string;
-  }>(baseUrl, apiKey, 'GET', '/v1/account');
-  if (!acct.id) {
-    throw new Error('Stripe did not return an account ID.');
+  const livemode = apiKey.startsWith('sk_live_') || apiKey.startsWith('rk_live_');
+  try {
+    const acct = await stripeRequest<{
+      id?: string;
+      business_profile?: { name?: string };
+      settings?: { dashboard?: { display_name?: string } };
+      email?: string;
+    }>(baseUrl, apiKey, 'GET', '/v1/account');
+    if (!acct.id) {
+      throw new Error('Stripe did not return an account ID.');
+    }
+    const businessName =
+      acct.business_profile?.name ||
+      acct.settings?.dashboard?.display_name ||
+      acct.email ||
+      acct.id;
+    return {
+      id: acct.id,
+      businessName,
+      email: acct.email || '',
+      livemode,
+    };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 403 && apiKey.startsWith('rk_')) {
+      await stripeRequest<{ data?: Array<Record<string, unknown>> }>(
+        baseUrl,
+        apiKey,
+        'GET',
+        '/v1/checkout/sessions?limit=1',
+      );
+      return {
+        id: 'restricted_key',
+        businessName: 'Stripe (Read-only)',
+        email: '',
+        livemode,
+      };
+    }
+    throw err;
   }
-  const businessName =
-    acct.business_profile?.name ||
-    acct.settings?.dashboard?.display_name ||
-    acct.email ||
-    acct.id;
-  return {
-    id: acct.id,
-    businessName,
-    email: acct.email || '',
-    livemode: apiKey.startsWith('sk_live_') || apiKey.startsWith('rk_live_'),
-  };
 }
 
 export async function createStripeWebhookEndpoint(

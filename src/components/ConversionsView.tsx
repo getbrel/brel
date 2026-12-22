@@ -23,6 +23,17 @@ import {
 
 export type ExtensionTab = 'overview' | 'stripe' | 'shopify';
 
+const STRIPE_RESTRICTED_KEY_URL =
+  'https://dashboard.stripe.com/apikeys/create?' +
+  [
+    'name=Brel',
+    'permissions[]=rak_charge_read',
+    'permissions[]=rak_checkout_session_read',
+    'permissions[]=rak_customer_read',
+    'permissions[]=rak_invoice_read',
+    'permissions[]=rak_subscription_read',
+  ].join('&');
+
 interface ConversionsViewProps {
   links: ShortLinkRecord[];
   activeTab?: ExtensionTab;
@@ -252,17 +263,103 @@ export function ConversionsView({
 
   const summary = ledger?.summary;
 
+  const shopifyConnectBox = (
+    <div className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
+      <label className="field-label" htmlFor="shopify-oauth-domain-input">
+        Your Shopify store address
+      </label>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input
+          id="shopify-oauth-domain-input"
+          className="input"
+          style={{ flex: '1 1 220px' }}
+          value={shopDomain}
+          onChange={(e) => setShopDomain(e.target.value)}
+          placeholder="your-store.myshopify.com"
+        />
+        <a
+          id="shopify-oauth-connect-btn"
+          className="btn btn-primary btn-sm"
+          href={shopDomain.trim() ? getShopifyOAuthStartUrl(shopDomain) : '#'}
+          style={{ textDecoration: 'none', pointerEvents: shopDomain.trim() ? 'auto' : 'none', opacity: shopDomain.trim() ? 1 : 0.5 }}
+          onClick={(e) => {
+            if (!shopDomain.trim()) {
+              e.preventDefault();
+              return;
+            }
+            if (!mfaVerified && onRequireStepUp) {
+              e.preventDefault();
+              const targetUrl = getShopifyOAuthStartUrl(shopDomain);
+              onRequireStepUp('Confirm it’s you before connecting Shopify.', () => {
+                window.location.assign(targetUrl);
+              });
+            }
+          }}
+        >
+          <ExternalLink size={14} /> Connect Shopify
+        </a>
+      </div>
+    </div>
+  );
+
+  const stripeConnectForm = (
+    <form onSubmit={handleConnectStripe} className="surface-card-tight" style={{ display: 'grid', gap: 14 }}>
+      <div style={{ display: 'grid', gap: 6 }}>
+        <div className="field-label" style={{ marginBottom: 0 }}>
+          Step 1 · Authorize read-only access in Stripe
+        </div>
+        <a
+          id="stripe-create-key-link"
+          href={STRIPE_RESTRICTED_KEY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn btn-primary btn-sm"
+          style={{ textDecoration: 'none', justifySelf: 'start' }}
+        >
+          <ExternalLink size={14} /> Create Read-Only Key in Stripe
+        </a>
+        <span style={{ fontSize: 12, color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+          Opens Stripe with Brel&apos;s 5 read-only permissions pre-selected (Charges, Checkout Sessions, Customers,
+          Invoices, Subscriptions). Click <strong>Create key</strong>, then paste it below.
+        </span>
+      </div>
+      <div className="field-group">
+        <label className="field-label" htmlFor="stripe-apikey-input">
+          Step 2 · Paste your Stripe key (rk_...)
+        </label>
+        <input
+          id="stripe-apikey-input"
+          className="input"
+          type="password"
+          value={stripeApiKey}
+          onChange={(e) => setStripeApiKey(e.target.value)}
+          placeholder="rk_live_… or rk_test_…"
+          required
+        />
+      </div>
+      <button
+        id="stripe-connect-btn"
+        type="submit"
+        className={`btn ${stripeApiKey.trim() ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+        style={{ justifySelf: 'start' }}
+        disabled={busy !== null}
+      >
+        {busy === 'connect-stripe' ? 'Connecting…' : 'Connect Stripe'}
+      </button>
+    </form>
+  );
+
   return (
     <div>
       <div className="page-header">
-        <div>
+        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
           <div className="eyebrow">Automatic sales tracking</div>
           <h1 className="page-title">Sales</h1>
           <p className="page-subtitle">
             Connect Shopify or Stripe once and Brel automatically matches orders to the links that drove them.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadAll()}>
+        <button type="button" className="btn btn-secondary btn-sm" style={{ flexShrink: 0 }} onClick={() => void loadAll()}>
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
@@ -516,42 +613,16 @@ export function ConversionsView({
             </div>
           )}
 
-          <div className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
-            <label className="field-label" htmlFor="shopify-oauth-domain-input">
-              Your Shopify store address
-            </label>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <input
-                id="shopify-oauth-domain-input"
-                className="input"
-                style={{ flex: '1 1 220px' }}
-                value={shopDomain}
-                onChange={(e) => setShopDomain(e.target.value)}
-                placeholder="your-store.myshopify.com"
-              />
-              <a
-                id="shopify-oauth-connect-btn"
-                className="btn btn-primary btn-sm"
-                href={shopDomain.trim() ? getShopifyOAuthStartUrl(shopDomain) : '#'}
-                style={{ textDecoration: 'none', pointerEvents: shopDomain.trim() ? 'auto' : 'none', opacity: shopDomain.trim() ? 1 : 0.5 }}
-                onClick={(e) => {
-                  if (!shopDomain.trim()) {
-                    e.preventDefault();
-                    return;
-                  }
-                  if (!mfaVerified && onRequireStepUp) {
-                    e.preventDefault();
-                    const targetUrl = getShopifyOAuthStartUrl(shopDomain);
-                    onRequireStepUp('Confirm it’s you before connecting Shopify.', () => {
-                      window.location.assign(targetUrl);
-                    });
-                  }
-                }}
-              >
-                <ExternalLink size={14} /> Connect Shopify
-              </a>
-            </div>
-          </div>
+          {shopifyCfg?.accessTokenConfigured ? (
+            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
+                Switch connected Shopify store
+              </summary>
+              <div style={{ marginTop: 10 }}>{shopifyConnectBox}</div>
+            </details>
+          ) : (
+            shopifyConnectBox
+          )}
 
           <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
@@ -651,7 +722,7 @@ export function ConversionsView({
             <div>
               <strong style={{ fontSize: 16 }}>Connect Stripe</strong>
               <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--ink-secondary)' }}>
-                Paste your Stripe key once — Brel sets up automatic sale, subscription, and refund tracking for you.
+                Authorize a read-only Stripe key in two clicks — Brel tracks sales, subscriptions, and refunds without ever touching your payouts.
               </p>
             </div>
             {stripeCfg?.apiKeyConfigured && (
@@ -684,40 +755,25 @@ export function ConversionsView({
                   {!stripeCfg.livemode ? ' (Test)' : ''}
                 </strong>
                 <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  Account {stripeCfg.accountId} · Automatic updates on
+                  {stripeCfg.accountId && stripeCfg.accountId !== 'restricted_key' ? `Account ${stripeCfg.accountId} · ` : ''}
+                  {stripeCfg.webhookEndpointId || stripeCfg.configured
+                    ? 'Automatic real-time updates on'
+                    : 'Read-only key connected · Click "Check for New Sales" to sync orders'}
                 </div>
               </div>
             </div>
           )}
 
-          <form onSubmit={handleConnectStripe} className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
-            <div className="field-group">
-              <label className="field-label" htmlFor="stripe-apikey-input">
-                Stripe key
-              </label>
-              <input
-                id="stripe-apikey-input"
-                className="input"
-                type="password"
-                value={stripeApiKey}
-                onChange={(e) => setStripeApiKey(e.target.value)}
-                placeholder="Paste your Stripe key…"
-                required
-              />
-              <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                Find this in Stripe under Developers &rarr; API keys.
-              </span>
-            </div>
-            <button
-              id="stripe-connect-btn"
-              type="submit"
-              className="btn btn-primary btn-sm"
-              style={{ justifySelf: 'start' }}
-              disabled={busy !== null}
-            >
-              {busy === 'connect-stripe' ? 'Connecting…' : 'Connect Stripe'}
-            </button>
-          </form>
+          {stripeCfg?.apiKeyConfigured ? (
+            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
+                Replace Stripe key
+              </summary>
+              <div style={{ marginTop: 10 }}>{stripeConnectForm}</div>
+            </details>
+          ) : (
+            stripeConnectForm
+          )}
 
           <form onSubmit={handleSaveStripeWebhook} style={{ display: 'grid', gap: 10 }}>
             <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
