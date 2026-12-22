@@ -195,6 +195,7 @@ export function MfaGate({
           </div>
 
           <div
+            data-clarity-mask="true"
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -336,6 +337,7 @@ export function MfaGate({
               ) : (
                 <form onSubmit={handleVerifyTotpSetup} style={{ display: 'grid', gap: 12 }}>
                   <div
+                    data-clarity-mask="true"
                     style={{
                       display: 'flex',
                       flexDirection: 'column',

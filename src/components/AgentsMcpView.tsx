@@ -367,7 +367,7 @@ export function AgentsMcpView({ authMode, agentKeys, links, onRequireStepUp, onR
                     <Plus size={14} /> New Key
                   </button>
                 </form>
-                {newToken && <pre>{newToken}</pre>}
+                {newToken && <pre data-clarity-mask="true">{newToken}</pre>}
                 {authMode === 'cloudflare-access' && (
                   <pre>{`Private AI endpoint:\n${mcpEndpoint}`}</pre>
                 )}

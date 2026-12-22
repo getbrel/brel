@@ -683,7 +683,7 @@ export function ConversionsView({
                 </div>
                 {shopifyCfg?.webhookUrl && (
                   <div className="sandbox-preview">
-                    <code className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
+                    <code data-clarity-mask="true" className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
                       {shopifyCfg.webhookUrl}
                     </code>
                     <button
@@ -804,7 +804,7 @@ export function ConversionsView({
                 </div>
                 {stripeCfg?.webhookUrl && (
                   <div className="sandbox-preview">
-                    <code className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
+                    <code data-clarity-mask="true" className="mono truncate" style={{ border: 'none', background: 'none', padding: 0, flex: 1 }}>
                       {stripeCfg.webhookUrl}
                     </code>
                     <button

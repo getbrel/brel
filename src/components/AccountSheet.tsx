@@ -399,7 +399,7 @@ export function AccountSheet({
                           {copiedCodes ? <Check size={13} /> : <Copy size={13} />} Copy
                         </button>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4 }}>
+                      <div data-clarity-mask="true" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4 }}>
                         {newCodes.map((c) => (
                           <code key={c} className="mono" style={{ fontSize: 12, border: 'none', background: 'none', padding: 1 }}>
                             {c}

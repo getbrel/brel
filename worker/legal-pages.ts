@@ -249,6 +249,13 @@ export function renderPrivacyHtml(): string {
         on that customer&apos;s store. Customers are responsible for providing any required visitor notices or consent
         choices on their own websites.
       </p>
+      <p>
+        On <strong>getbrel.com</strong>, we use <strong>Microsoft Clarity</strong> to understand how users interact
+        with our website and app through behavioral metrics, heatmaps, and session replay so we can improve usability
+        and fix interface issues. Sensitive fields and account credentials are masked. For details on how Microsoft
+        collects and uses data, see the
+        <a href="https://privacy.microsoft.com/privacystatement" target="_blank" rel="noopener noreferrer">Microsoft Privacy Statement</a>.
+      </p>
 
       <h2>6. How We Share Information</h2>
       <p>We share personal information only in the following circumstances:</p>

@@ -2543,6 +2543,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(privHtml).not.toMatch(/Cloudflare|Durable Objects|HMAC|HttpOnly|WebAuthn|brel_id/i);
     expect(privHtml).toContain('support@getbrel.com');
     expect(privHtml).toContain('Google API Services User Data Policy');
+    expect(privHtml).toContain('Microsoft Clarity');
 
     const termsRes = await app.request('https://getbrel.com/terms', {}, env);
     expect(termsRes.status).toBe(200);
