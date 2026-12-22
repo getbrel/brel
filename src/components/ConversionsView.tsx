@@ -405,13 +405,16 @@ export function ConversionsView({
     return (
       <div id={`site-script-card-${context}`} className="surface-card-tight" style={{ display: 'grid', gap: 12 }}>
         <div>
-          <div className="field-label" style={{ marginBottom: 2 }}>
-            Sending shoppers to your own website first?
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+            <div className="field-label" style={{ marginBottom: 0 }}>
+              Sending shoppers to your own website first?
+            </div>
+            <span className="pill-neutral">Optional</span>
           </div>
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
             {context === 'stripe'
-              ? 'Direct buy.stripe.com links work automatically. If your short link lands on your own website first, paste this 1 line in <head> so Brel carries the click to Stripe.'
-              : 'Paste this 1 line in your theme’s <head> so Brel keeps clicks attached across pages and return visits.'}
+              ? 'Skip this if you link straight to buy.stripe.com or use backup discount codes. Only needed if your short link lands on your own website first.'
+              : 'Connecting with the Brel Shopify app installs automatic checkout tracking in 1 click (no theme code). If you connected manually with a Custom App token instead, paste this 1 line in <head>.'}
           </p>
         </div>
 
@@ -736,7 +739,7 @@ export function ConversionsView({
                   Connected to {shopifyCfg.shopName || shopifyCfg.shopDomain}
                 </strong>
                 <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  {shopifyCfg.shopDomain} · Automatic order updates on
+                  {shopifyCfg.shopDomain} · {shopifyCfg.webPixelId ? '1-click Web Pixel active · Automatic order updates on' : 'Automatic order updates on'}
                 </div>
               </div>
             </div>
@@ -753,7 +756,16 @@ export function ConversionsView({
             shopifyConnectBox
           )}
 
-          {renderSiteScriptCard('shopify')}
+          {shopifyCfg?.webPixelId ? (
+            <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
+                Optional fallback: manual theme script
+              </summary>
+              <div style={{ marginTop: 10 }}>{renderSiteScriptCard('shopify')}</div>
+            </details>
+          ) : (
+            renderSiteScriptCard('shopify')
+          )}
 
           <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>

@@ -309,3 +309,92 @@ export async function fetchRecentShopifyOrders(
       };
     });
 }
+
+/**
+ * Automatically creates or updates the app's Shopify Web Pixel Extension on a
+ * connected store so checkout attribution activates in 1 click without editing
+ * theme.liquid or toggling Theme App Embeds.
+ *
+ * Returns the WebPixel GID on success, or `null` if the store/app lacks
+ * `write_pixels` scope or the extension is not yet deployed.
+ */
+export async function registerShopifyWebPixel(
+  apiBase: string,
+  accessToken: string,
+  params: { pixelUrl: string; cookieDays: number; existingWebPixelId?: string },
+): Promise<string | null> {
+  const settings = JSON.stringify({
+    pixelUrl: params.pixelUrl,
+    cookieDays: String(Math.max(1, Math.min(365, Math.round(params.cookieDays || 90)))),
+  });
+
+  const updatePixel = async (id: string): Promise<string | null> => {
+    const data = await shopifyGraphql<{
+      webPixelUpdate?: {
+        webPixel?: { id?: string };
+        userErrors?: Array<{ field?: string[]; message?: string; code?: string }>;
+      };
+    }>(
+      apiBase,
+      accessToken,
+      `mutation BrelWebPixelUpdate($id: ID!, $webPixel: WebPixelInput!) {
+        webPixelUpdate(id: $id, webPixel: $webPixel) {
+          webPixel { id }
+          userErrors { field message code }
+        }
+      }`,
+      { id, webPixel: { settings } },
+    );
+    const updatedId = data.webPixelUpdate?.webPixel?.id;
+    return updatedId || null;
+  };
+
+  try {
+    if (params.existingWebPixelId) {
+      try {
+        const updated = await updatePixel(params.existingWebPixelId);
+        if (updated) return updated;
+      } catch {
+        // Fall through to create / lookup in case stored pixel ID was deleted.
+      }
+    }
+
+    const created = await shopifyGraphql<{
+      webPixelCreate?: {
+        webPixel?: { id?: string };
+        userErrors?: Array<{ field?: string[]; message?: string; code?: string }>;
+      };
+    }>(
+      apiBase,
+      accessToken,
+      `mutation BrelWebPixelCreate($webPixel: WebPixelInput!) {
+        webPixelCreate(webPixel: $webPixel) {
+          webPixel { id }
+          userErrors { field message code }
+        }
+      }`,
+      { webPixel: { settings } },
+    );
+
+    const createdId = created.webPixelCreate?.webPixel?.id;
+    if (createdId) return createdId;
+
+    const errors = created.webPixelCreate?.userErrors ?? [];
+    if (errors.length > 0) {
+      const lookup = await shopifyGraphql<{ webPixel?: { id?: string } | null }>(
+        apiBase,
+        accessToken,
+        `query { webPixel { id } }`,
+      );
+      const existingId = lookup.webPixel?.id;
+      if (existingId) {
+        return await updatePixel(existingId);
+      }
+    }
+
+    return null;
+  } catch {
+    // Missing write_pixels scope or undeployed extension should not block store connection.
+    return null;
+  }
+}

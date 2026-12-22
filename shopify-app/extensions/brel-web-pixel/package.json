@@ -1,0 +1,9 @@
+{
+  "name": "brel-web-pixel",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@shopify/web-pixels-extension": "^0.1.0"
+  }
+}

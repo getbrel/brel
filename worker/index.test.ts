@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, isCurrentSecretVersion } from './auth-crypto.ts';
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
-import { verifyShopifyOAuthHmac } from './shopify-api.ts';
+import { registerShopifyWebPixel, verifyShopifyOAuthHmac } from './shopify-api.ts';
 import { verifyStripeAccount } from './stripe-api.ts';
 import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
 
@@ -3008,5 +3008,87 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(throttled.status).toBe(429);
     const body = (await throttled.json()) as { error?: { code?: number } };
     expect(body.error?.code).toBe(-32002);
+  });
+
+  it('registerShopifyWebPixel creates a pixel, updates existing on TAKEN, and returns null on scope error', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. Creates new pixel with exact pixelUrl and cookieDays settings
+      const seenVars: Array<Record<string, unknown>> = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { query?: string; variables?: Record<string, unknown> };
+        if (payload.variables) seenVars.push(payload.variables);
+        return new Response(
+          JSON.stringify({ data: { webPixelCreate: { webPixel: { id: 'gid://shopify/WebPixel/101' }, userErrors: [] } } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const createdId = await registerShopifyWebPixel('https://demo.myshopify.com', 'shpat_test', {
+        pixelUrl: 'https://getbrel.com/api/pixel/shopify/shpp_abc',
+        cookieDays: 90,
+      });
+      expect(createdId).toBe('gid://shopify/WebPixel/101');
+      const createSettings = JSON.parse(
+        String(((seenVars[0]?.webPixel as Record<string, unknown>)?.settings) ?? '{}'),
+      ) as { pixelUrl?: string; cookieDays?: string };
+      expect(createSettings.pixelUrl).toBe('https://getbrel.com/api/pixel/shopify/shpp_abc');
+      expect(createSettings.cookieDays).toBe('90');
+
+      // 2. Falls back to lookup + webPixelUpdate when webPixelCreate reports TAKEN
+      const calls: string[] = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+        const q = payload.query ?? '';
+        if (q.includes('webPixelCreate')) {
+          calls.push('create');
+          return new Response(
+            JSON.stringify({
+              data: {
+                webPixelCreate: {
+                  webPixel: null,
+                  userErrors: [{ code: 'TAKEN', message: 'A web pixel already exists for this app.' }],
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (q.includes('webPixelUpdate')) {
+          calls.push('update');
+          return new Response(
+            JSON.stringify({ data: { webPixelUpdate: { webPixel: { id: 'gid://shopify/WebPixel/202' }, userErrors: [] } } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        calls.push('lookup');
+        return new Response(
+          JSON.stringify({ data: { webPixel: { id: 'gid://shopify/WebPixel/202' } } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const updatedId = await registerShopifyWebPixel('https://demo.myshopify.com', 'shpat_test', {
+        pixelUrl: 'https://getbrel.com/api/pixel/shopify/shpp_xyz',
+        cookieDays: 180,
+      });
+      expect(updatedId).toBe('gid://shopify/WebPixel/202');
+      expect(calls).toEqual(['create', 'lookup', 'update']);
+
+      // 3. Returns null gracefully when Shopify denies write_pixels scope
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ errors: [{ message: 'Access denied for webPixelCreate field.' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      const deniedId = await registerShopifyWebPixel('https://demo.myshopify.com', 'shpat_test', {
+        pixelUrl: 'https://getbrel.com/api/pixel/shopify/shpp_xyz',
+        cookieDays: 90,
+      });
+      expect(deniedId).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

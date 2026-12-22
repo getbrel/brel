@@ -774,6 +774,7 @@ export class LinkWorkspaceDO {
       shopDomain: this.getSetting('shopify_shop_domain'),
       shopName: this.getSetting('shopify_shop_name'),
       registeredWebhooks,
+      webPixelId: this.getSetting('shopify_web_pixel_id') || '',
       webhookToken,
       pixelToken,
       webhookUrl: `/webhooks/shopify/${webhookToken}`,
@@ -3102,6 +3103,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         accessToken?: string;
         webhookSecret?: string;
         registeredWebhooks?: string[];
+        webPixelId?: string | null;
       };
       const keys = this.resolveEncryptionKeys(request);
       if (body.accessToken) {
@@ -3132,6 +3134,9 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       }
       if (Array.isArray(body.registeredWebhooks)) {
         this.setSetting('shopify_registered_webhooks_json', JSON.stringify(body.registeredWebhooks.slice(0, 10)));
+      }
+      if (typeof body.webPixelId === 'string') {
+        this.setSetting('shopify_web_pixel_id', sanitizeStr(body.webPixelId, 160) ?? '');
       }
       return Response.json({ ok: true, config: this.getShopifyConfig() });
     }
@@ -3168,6 +3173,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         'shopify_webhook_secret_prefix',
         'shopify_webhook_secret',
         'shopify_registered_webhooks_json',
+        'shopify_web_pixel_id',
       ]) {
         this.deleteSetting(k);
       }

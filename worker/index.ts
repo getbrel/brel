@@ -65,6 +65,7 @@ import {
   isShopifyOAuthConfigured,
   isShopifySandboxEnabled,
   registerShopifyWebhooks,
+  registerShopifyWebPixel,
   resolveShopifyApiBase,
   resolveShopifyPublicBase,
   validateShopDomain,
@@ -2988,7 +2989,7 @@ app.get('/api/integrations/shopify/oauth/start', async (c) => {
   const authUrl = buildShopifyOAuthAuthorizeUrl({
     publicBase: resolveShopifyPublicBase(c.env, shopDomain),
     clientId,
-    scopes: 'read_orders,read_customers,write_webhooks',
+    scopes: 'read_orders,read_customers,write_webhooks,write_pixels,read_customer_events',
     redirectUri,
     state,
   });
@@ -3068,7 +3069,13 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
     ]);
     const origin = readExternalOrigin(c.req.raw);
     const callbackUrl = `${origin}/webhooks/shopify/${encodeURIComponent(cfgPayload.config.webhookToken)}`;
+    const pixelUrl = `${origin}/api/pixel/shopify/${encodeURIComponent(cfgPayload.config.pixelToken)}`;
     const registeredWebhooks = await registerShopifyWebhooks(apiBase, accessToken, callbackUrl);
+    const webPixelId = await registerShopifyWebPixel(apiBase, accessToken, {
+      pixelUrl,
+      cookieDays: cfgPayload.config.cookieDays,
+      existingWebPixelId: cfgPayload.config.webPixelId,
+    });
 
     await forwardToWorkspace(c.env, ws, '/integrations/shopify/credentials', {
       method: 'POST',
@@ -3079,6 +3086,7 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
         accessToken,
         webhookSecret: clientSecret,
         registeredWebhooks,
+        webPixelId: webPixelId ?? undefined,
       }),
     });
 
@@ -3125,10 +3133,19 @@ app.post('/api/integrations/shopify/connect', async (c) => {
     ]);
     const origin = readExternalOrigin(c.req.raw);
     const callbackUrl = `${origin}/webhooks/shopify/${encodeURIComponent(cfgPayload.config.webhookToken)}`;
+    const pixelUrl = `${origin}/api/pixel/shopify/${encodeURIComponent(cfgPayload.config.pixelToken)}`;
     const registeredWebhooks =
       body.registerWebhooks !== false
         ? await registerShopifyWebhooks(apiBase, accessToken, callbackUrl)
         : [];
+    const webPixelId =
+      body.registerWebhooks !== false
+        ? await registerShopifyWebPixel(apiBase, accessToken, {
+            pixelUrl,
+            cookieDays: cfgPayload.config.cookieDays,
+            existingWebPixelId: cfgPayload.config.webPixelId,
+          })
+        : null;
 
     const saveRes = await forwardToWorkspace(c.env, ws, '/integrations/shopify/credentials', {
       method: 'POST',
@@ -3139,6 +3156,7 @@ app.post('/api/integrations/shopify/connect', async (c) => {
         accessToken,
         webhookSecret: body.webhookSecret?.trim() || getShopifyOAuthCreds(c.env).clientSecret || undefined,
         registeredWebhooks,
+        webPixelId: webPixelId ?? undefined,
       }),
     });
     const saved = (await saveRes.json()) as { config: ShopifyIntegrationConfig };
