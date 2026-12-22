@@ -55,31 +55,84 @@ export async function computePkceChallenge(verifier: string): Promise<string> {
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
-async function deriveAesKey(masterSecret: string, salt = 'brel-field-v2'): Promise<CryptoKey> {
+async function deriveLegacyAesKey(masterSecret: string, salt: string): Promise<CryptoKey> {
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`${masterSecret}:${salt}`));
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
-export async function encryptSecret(plaintext: string, masterSecret: string): Promise<string> {
-  const key = await deriveAesKey(masterSecret, 'brel-field-v2');
-  const iv = new Uint8Array(12);
-  crypto.getRandomValues(iv);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(plaintext));
-  return `v2:${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(ct))}`;
+async function deriveHkdfAesKey(masterSecret: string, context: string): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey('raw', encoder.encode(masterSecret), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: encoder.encode('brel-dek-v3'),
+      info: encoder.encode(context),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
 }
 
-export async function decryptSecret(ciphertext: string, masterSecret: string): Promise<string> {
+export function isCurrentSecretVersion(ciphertext: string): boolean {
+  return ciphertext.startsWith('v3:');
+}
+
+export async function encryptSecret(
+  plaintext: string,
+  masterSecret: string,
+  context = 'default',
+): Promise<string> {
+  const key = await deriveHkdfAesKey(masterSecret, context);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: encoder.encode(context) },
+    key,
+    encoder.encode(plaintext),
+  );
+  return `v3:${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(ct))}`;
+}
+
+export async function decryptSecret(
+  ciphertext: string,
+  masterSecret: string,
+  fallbackSecrets: string[] = [],
+  context = 'default',
+): Promise<string> {
   const parts = ciphertext.split(':');
-  if (parts.length !== 3 || (parts[0] !== 'v2' && parts[0] !== 'v1')) {
+  const version = parts[0];
+  if (parts.length !== 3 || (version !== 'v3' && version !== 'v2' && version !== 'v1')) {
     throw new Error('Malformed encrypted secret.');
   }
   const iv = base64UrlToBytes(parts[1]!);
   const ct = base64UrlToBytes(parts[2]!);
-  // Keep v1 decryption compatibility for secrets encrypted before the v2 rename.
-  const salt = parts[0] === 'v2' ? 'brel-field-v2' : 'linktap-field-v1';
-  const key = await deriveAesKey(masterSecret, salt);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-  return decoder.decode(pt);
+  const candidates = Array.from(
+    new Set([masterSecret, ...fallbackSecrets].map((s) => s.trim()).filter((s) => s.length > 0)),
+  );
+  for (const candidate of candidates) {
+    try {
+      if (version === 'v3') {
+        const key = await deriveHkdfAesKey(candidate, context);
+        const pt = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: encoder.encode(context) },
+          key,
+          ct,
+        );
+        return decoder.decode(pt);
+      }
+      // Keep v2/v1 decryption compatibility for secrets encrypted before the v3 HKDF upgrade.
+      const salt = version === 'v2' ? 'brel-field-v2' : 'linktap-field-v1';
+      const key = await deriveLegacyAesKey(candidate, salt);
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      return decoder.decode(pt);
+    } catch {
+      // Try next candidate key (rotation / migration fallback).
+    }
+  }
+  throw new Error('Failed to decrypt secret.');
 }
 
 export async function hashPassword(password: string): Promise<string> {

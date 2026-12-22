@@ -231,6 +231,21 @@ function copyCfHeaders(incomingReq: Request): Headers {
   return headers;
 }
 
+function readEncryptionKeyHeaders(env: BrelEnv): { primary: string; prev: string } {
+  return {
+    primary: typeof env.DATA_ENCRYPTION_KEY === 'string' ? env.DATA_ENCRYPTION_KEY.trim() : '',
+    prev: typeof env.DATA_ENCRYPTION_KEY_PREV === 'string' ? env.DATA_ENCRYPTION_KEY_PREV.trim() : '',
+  };
+}
+
+function applyInternalSecretHeaders(headers: Headers, env: BrelEnv): void {
+  const secret = readSigningSecret(env);
+  if (secret) headers.set('X-Brel-Signing-Secret', secret);
+  const encKeys = readEncryptionKeyHeaders(env);
+  if (encKeys.primary) headers.set('X-Brel-Encryption-Key', encKeys.primary);
+  if (encKeys.prev) headers.set('X-Brel-Encryption-Key-Prev', encKeys.prev);
+}
+
 async function forwardToWorkspace(
   env: BrelEnv,
   workspaceSlug: string,
@@ -246,11 +261,10 @@ async function forwardToWorkspace(
   }
   const stub = env.WORKSPACES.get(env.WORKSPACES.idFromName(workspaceSlug));
   const targetUrl = `https://workspace.internal${internalPath}`;
-  const secret = readSigningSecret(env);
 
   if (incomingReq && !init) {
     const headers = copyCfHeaders(incomingReq);
-    if (secret) headers.set('X-Brel-Signing-Secret', secret);
+    applyInternalSecretHeaders(headers, env);
     const hasBody = incomingReq.method !== 'GET' && incomingReq.method !== 'HEAD';
     const body = hasBody ? await incomingReq.arrayBuffer() : undefined;
     const req = new Request(targetUrl, {
@@ -263,7 +277,7 @@ async function forwardToWorkspace(
   }
 
   const headers = new Headers(init?.headers);
-  if (secret) headers.set('X-Brel-Signing-Secret', secret);
+  applyInternalSecretHeaders(headers, env);
   return cloneDoResponse(
     await stub.fetch(new Request(targetUrl, { ...init, headers, redirect: 'manual' })),
   );
@@ -277,10 +291,13 @@ async function authStoreFetch(
   if (!env.WORKSPACES) {
     return Response.json({ ok: false, message: 'WORKSPACES binding missing.' }, { status: 503 });
   }
-  const secret = readSigningSecret(env) ?? '';
   const stub = env.WORKSPACES.get(env.WORKSPACES.idFromName(AUTH_STORE_DO));
   const headers = new Headers(init?.headers);
+  const secret = readSigningSecret(env) ?? '';
   headers.set('X-Brel-Signing-Secret', secret);
+  const encKeys = readEncryptionKeyHeaders(env);
+  if (encKeys.primary) headers.set('X-Brel-Encryption-Key', encKeys.primary);
+  if (encKeys.prev) headers.set('X-Brel-Encryption-Key-Prev', encKeys.prev);
   if (init?.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

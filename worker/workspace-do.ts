@@ -23,7 +23,7 @@ import type {
   UtmTemplateRecord,
 } from './types.js';
 
-import { decryptSecret, encryptSecret } from './auth-crypto.js';
+import { decryptSecret, encryptSecret, isCurrentSecretVersion } from './auth-crypto.js';
 import { handleAuthStoreRequest } from './auth-store.js';
 import { isProductionEnv } from './cf-access.js';
 import { isReservedPlatformHost, normalizeHostname } from './registry.js';
@@ -60,6 +60,8 @@ export interface BrelEnv extends BaseWorkerEnv {
   SHOPIFY_PUBLIC_BASE?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  DATA_ENCRYPTION_KEY?: string;
+  DATA_ENCRYPTION_KEY_PREV?: string;
   RESEND_API_KEY?: string;
   SMTP_HOST?: string;
   SMTP_PORT?: string;
@@ -636,6 +638,74 @@ export class LinkWorkspaceDO {
     this.state.storage.sql.exec(`DELETE FROM integration_settings WHERE key = ?`, key);
   }
 
+  private resolveEncryptionKeys(request: Request): {
+    primary: string;
+    fallbacks: string[];
+    doContextPrefix: string;
+  } {
+    const devFallback = isProductionEnv(this.env) ? '' : 'brel-local-dev-secret-change-in-prod';
+    const headerEnc = request.headers.get('X-Brel-Encryption-Key')?.trim() || '';
+    const envEnc = typeof this.env.DATA_ENCRYPTION_KEY === 'string' ? this.env.DATA_ENCRYPTION_KEY.trim() : '';
+    const headerEncPrev = request.headers.get('X-Brel-Encryption-Key-Prev')?.trim() || '';
+    const envEncPrev = typeof this.env.DATA_ENCRYPTION_KEY_PREV === 'string' ? this.env.DATA_ENCRYPTION_KEY_PREV.trim() : '';
+    const headerSign = request.headers.get('X-Brel-Signing-Secret')?.trim() || '';
+    const envSign = typeof this.env.APP_SIGNING_SECRET === 'string' ? this.env.APP_SIGNING_SECRET.trim() : '';
+
+    const primary = headerEnc || envEnc || headerSign || envSign || devFallback;
+    const fallbacks = Array.from(
+      new Set([headerEncPrev, envEncPrev, headerSign, envSign, devFallback].filter((k) => k.length > 0 && k !== primary)),
+    );
+    return {
+      primary,
+      fallbacks,
+      doContextPrefix: `do:${this.state.id.toString()}`,
+    };
+  }
+
+  private async saveEncryptedSetting(
+    encKey: string,
+    prefixKey: string,
+    legacyPlainKey: string | null,
+    plaintext: string,
+    keys: { primary: string; fallbacks: string[]; doContextPrefix: string },
+    fieldName: string,
+  ): Promise<void> {
+    const trimmed = plaintext.trim();
+    const enc = await encryptSecret(trimmed, keys.primary, `${keys.doContextPrefix}:${fieldName}`);
+    this.setSetting(encKey, enc);
+    this.setSetting(prefixKey, buildMaskSecret(trimmed) ?? 'configured');
+    if (legacyPlainKey) this.deleteSetting(legacyPlainKey);
+  }
+
+  private async readEncryptedSetting(
+    encKey: string,
+    prefixKey: string,
+    legacyPlainKey: string | null,
+    keys: { primary: string; fallbacks: string[]; doContextPrefix: string },
+    fieldName: string,
+  ): Promise<string> {
+    const enc = this.getSetting(encKey);
+    if (enc) {
+      const plaintext = await decryptSecret(enc, keys.primary, keys.fallbacks, `${keys.doContextPrefix}:${fieldName}`);
+      if (!isCurrentSecretVersion(enc)) {
+        const upgraded = await encryptSecret(plaintext, keys.primary, `${keys.doContextPrefix}:${fieldName}`);
+        this.setSetting(encKey, upgraded);
+        if (!this.getSetting(prefixKey)) {
+          this.setSetting(prefixKey, buildMaskSecret(plaintext) ?? 'configured');
+        }
+      }
+      return plaintext;
+    }
+    if (legacyPlainKey) {
+      const legacy = this.getSetting(legacyPlainKey);
+      if (legacy) {
+        await this.saveEncryptedSetting(encKey, prefixKey, legacyPlainKey, legacy, keys, fieldName);
+        return legacy;
+      }
+    }
+    return '';
+  }
+
   private getCookieDays(): number {
     const raw = Number(this.getSetting('cookie_days'));
     if (Number.isFinite(raw) && raw >= 1) {
@@ -650,13 +720,15 @@ export class LinkWorkspaceDO {
       token = `whk_${generateRandomSlug(24)}`;
       this.setSetting('stripe_webhook_token', token);
     }
-    const storedSecret = this.getSetting('stripe_webhook_secret');
+    const storedEncSecret = this.getSetting('stripe_webhook_secret_enc');
+    const legacyPlainSecret = this.getSetting('stripe_webhook_secret');
+    const secretPrefixSetting = this.getSetting('stripe_webhook_secret_prefix');
     const envSecret = sanitizeStr(this.env.STRIPE_WEBHOOK_SECRET, 200) ?? '';
-    const effectiveSecret = storedSecret || envSecret;
+    const hasSecret = storedEncSecret.length > 0 || legacyPlainSecret.length > 0 || envSecret.length > 0;
     const apiKeyEnc = this.getSetting('stripe_api_key_enc');
     const apiKeyPrefix = this.getSetting('stripe_api_key_prefix') || null;
     return {
-      configured: effectiveSecret.length > 0 || apiKeyEnc.length > 0,
+      configured: hasSecret || apiKeyEnc.length > 0,
       apiKeyConfigured: apiKeyEnc.length > 0,
       apiKeyPrefix,
       accountId: this.getSetting('stripe_account_id'),
@@ -665,7 +737,7 @@ export class LinkWorkspaceDO {
       webhookEndpointId: this.getSetting('stripe_webhook_endpoint_id'),
       webhookToken: token,
       webhookUrl: `/webhooks/stripe/${token}`,
-      secretPrefix: buildMaskSecret(effectiveSecret || null),
+      secretPrefix: secretPrefixSetting || buildMaskSecret(legacyPlainSecret || envSecret || null),
       cookieDays: this.getCookieDays(),
       cookieDomain: this.getSetting('cookie_domain'),
       scriptUrl: '/s/analytics.js',
@@ -683,14 +755,16 @@ export class LinkWorkspaceDO {
       pixelToken = `shpp_${generateRandomSlug(24)}`;
       this.setSetting('shopify_pixel_token', pixelToken);
     }
-    const storedSecret = this.getSetting('shopify_webhook_secret');
+    const storedEncSecret = this.getSetting('shopify_webhook_secret_enc');
+    const legacyPlainSecret = this.getSetting('shopify_webhook_secret');
+    const secretPrefixSetting = this.getSetting('shopify_webhook_secret_prefix');
     const envSecret = sanitizeStr(this.env.SHOPIFY_WEBHOOK_SECRET, 200) ?? '';
-    const effectiveSecret = storedSecret || envSecret;
+    const hasSecret = storedEncSecret.length > 0 || legacyPlainSecret.length > 0 || envSecret.length > 0;
     const tokenEnc = this.getSetting('shopify_access_token_enc');
     const tokenPrefix = this.getSetting('shopify_access_token_prefix') || null;
     const registeredWebhooks = parseJsonSafe<string[]>(this.getSetting('shopify_registered_webhooks_json') || '[]', []);
     return {
-      configured: tokenEnc.length > 0 || effectiveSecret.length > 0,
+      configured: tokenEnc.length > 0 || hasSecret,
       oauthConfigured: Boolean(
         (this.env.SHOPIFY_API_KEY?.trim() && this.env.SHOPIFY_API_SECRET?.trim()) ||
           this.env.SHOPIFY_API_BASE?.trim(),
@@ -704,7 +778,7 @@ export class LinkWorkspaceDO {
       pixelToken,
       webhookUrl: `/webhooks/shopify/${webhookToken}`,
       pixelUrl: `/api/pixel/shopify/${pixelToken}`,
-      secretPrefix: buildMaskSecret(effectiveSecret || null),
+      secretPrefix: secretPrefixSetting || buildMaskSecret(legacyPlainSecret || envSecret || null),
       cookieDays: this.getCookieDays(),
     };
   }
@@ -1283,11 +1357,8 @@ export class LinkWorkspaceDO {
     const path = url.pathname;
 
     if (path.startsWith('/auth-store/')) {
-      const signingSecret =
-        request.headers.get('X-Brel-Signing-Secret') ||
-        this.env.APP_SIGNING_SECRET ||
-        'brel-local-dev-secret-change-in-prod';
-      return handleAuthStoreRequest(this.state.storage.sql, request, signingSecret);
+      const keys = this.resolveEncryptionKeys(request);
+      return handleAuthStoreRequest(this.state.storage.sql, request, keys.primary, keys.fallbacks);
     }
 
     // ─── BILLING / SUBSCRIPTION STATE ─────────────────────────────────────────
@@ -2249,9 +2320,19 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     if (path === '/integrations/stripe' && request.method === 'PUT') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       if (body.clearSecret === true) {
+        this.deleteSetting('stripe_webhook_secret_enc');
+        this.deleteSetting('stripe_webhook_secret_prefix');
         this.deleteSetting('stripe_webhook_secret');
       } else if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim().length > 0) {
-        this.setSetting('stripe_webhook_secret', body.webhookSecret.trim().slice(0, 200));
+        const keys = this.resolveEncryptionKeys(request);
+        await this.saveEncryptedSetting(
+          'stripe_webhook_secret_enc',
+          'stripe_webhook_secret_prefix',
+          'stripe_webhook_secret',
+          body.webhookSecret.trim().slice(0, 200),
+          keys,
+          'stripe_webhook_secret',
+        );
       }
       if (body.cookieDays !== undefined) {
         const parsedDays = Math.round(Number(body.cookieDays));
@@ -2373,14 +2454,16 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         webhookEndpointId?: string;
         webhookSecret?: string;
       };
-      const secretKey =
-        request.headers.get('X-Brel-Signing-Secret') ||
-        this.env.APP_SIGNING_SECRET ||
-        'brel-local-dev-secret-change-in-prod';
+      const keys = this.resolveEncryptionKeys(request);
       if (body.apiKey) {
-        const enc = await encryptSecret(body.apiKey.trim(), secretKey);
-        this.setSetting('stripe_api_key_enc', enc);
-        this.setSetting('stripe_api_key_prefix', buildMaskSecret(body.apiKey.trim()) ?? 'configured');
+        await this.saveEncryptedSetting(
+          'stripe_api_key_enc',
+          'stripe_api_key_prefix',
+          null,
+          body.apiKey.trim(),
+          keys,
+          'stripe_api_key',
+        );
       }
       if (body.accountId !== undefined) this.setSetting('stripe_account_id', sanitizeStr(body.accountId, 120) ?? '');
       if (body.accountName !== undefined) this.setSetting('stripe_account_name', sanitizeStr(body.accountName, 160) ?? '');
@@ -2389,7 +2472,14 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         this.setSetting('stripe_webhook_endpoint_id', sanitizeStr(body.webhookEndpointId, 120) ?? '');
       }
       if (body.webhookSecret) {
-        this.setSetting('stripe_webhook_secret', body.webhookSecret.trim().slice(0, 200));
+        await this.saveEncryptedSetting(
+          'stripe_webhook_secret_enc',
+          'stripe_webhook_secret_prefix',
+          'stripe_webhook_secret',
+          body.webhookSecret.trim().slice(0, 200),
+          keys,
+          'stripe_webhook_secret',
+        );
       }
       return Response.json({ ok: true, config: this.getStripeConfig() });
     }
@@ -2397,12 +2487,15 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     if (path === '/integrations/stripe/secret-key' && request.method === 'GET') {
       const enc = this.getSetting('stripe_api_key_enc');
       if (!enc) return Response.json({ ok: false, message: 'Stripe API key not connected.' }, { status: 404 });
-      const secretKey =
-        request.headers.get('X-Brel-Signing-Secret') ||
-        this.env.APP_SIGNING_SECRET ||
-        'brel-local-dev-secret-change-in-prod';
+      const keys = this.resolveEncryptionKeys(request);
       try {
-        const apiKey = await decryptSecret(enc, secretKey);
+        const apiKey = await this.readEncryptedSetting(
+          'stripe_api_key_enc',
+          'stripe_api_key_prefix',
+          null,
+          keys,
+          'stripe_api_key',
+        );
         return Response.json({ ok: true, apiKey });
       } catch {
         return Response.json({ ok: false, message: 'Failed to decrypt Stripe API key.' }, { status: 500 });
@@ -2417,6 +2510,8 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         'stripe_account_name',
         'stripe_livemode',
         'stripe_webhook_endpoint_id',
+        'stripe_webhook_secret_enc',
+        'stripe_webhook_secret_prefix',
         'stripe_webhook_secret',
       ]) {
         this.deleteSetting(k);
@@ -2551,7 +2646,22 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     }
 
     if (path === '/webhooks/stripe' && request.method === 'POST') {
-      const storedSecret = this.getSetting('stripe_webhook_secret');
+      const keys = this.resolveEncryptionKeys(request);
+      let storedSecret = '';
+      try {
+        storedSecret = await this.readEncryptedSetting(
+          'stripe_webhook_secret_enc',
+          'stripe_webhook_secret_prefix',
+          'stripe_webhook_secret',
+          keys,
+          'stripe_webhook_secret',
+        );
+      } catch {
+        return Response.json(
+          { ok: false, code: 'STRIPE_SECRET_DECRYPT_FAILED', message: 'Failed to decrypt Stripe signing secret.' },
+          { status: 500 },
+        );
+      }
       const envSecret = sanitizeStr(this.env.STRIPE_WEBHOOK_SECRET, 200) ?? '';
       const secret = storedSecret || envSecret;
       if (!secret) {
@@ -2944,9 +3054,19 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     if (path === '/integrations/shopify' && request.method === 'PUT') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       if (body.clearSecret === true) {
+        this.deleteSetting('shopify_webhook_secret_enc');
+        this.deleteSetting('shopify_webhook_secret_prefix');
         this.deleteSetting('shopify_webhook_secret');
       } else if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim().length > 0) {
-        this.setSetting('shopify_webhook_secret', body.webhookSecret.trim().slice(0, 200));
+        const keys = this.resolveEncryptionKeys(request);
+        await this.saveEncryptedSetting(
+          'shopify_webhook_secret_enc',
+          'shopify_webhook_secret_prefix',
+          'shopify_webhook_secret',
+          body.webhookSecret.trim().slice(0, 200),
+          keys,
+          'shopify_webhook_secret',
+        );
       }
       if (body.shopDomain !== undefined) {
         this.setSetting('shopify_shop_domain', sanitizeCookieDomain(body.shopDomain));
@@ -2983,14 +3103,16 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         webhookSecret?: string;
         registeredWebhooks?: string[];
       };
-      const secretKey =
-        request.headers.get('X-Brel-Signing-Secret') ||
-        this.env.APP_SIGNING_SECRET ||
-        'brel-local-dev-secret-change-in-prod';
+      const keys = this.resolveEncryptionKeys(request);
       if (body.accessToken) {
-        const enc = await encryptSecret(body.accessToken.trim(), secretKey);
-        this.setSetting('shopify_access_token_enc', enc);
-        this.setSetting('shopify_access_token_prefix', buildMaskSecret(body.accessToken.trim()) ?? 'configured');
+        await this.saveEncryptedSetting(
+          'shopify_access_token_enc',
+          'shopify_access_token_prefix',
+          null,
+          body.accessToken.trim(),
+          keys,
+          'shopify_access_token',
+        );
       }
       if (body.shopDomain !== undefined) {
         this.setSetting('shopify_shop_domain', sanitizeCookieDomain(body.shopDomain));
@@ -2999,7 +3121,14 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         this.setSetting('shopify_shop_name', sanitizeStr(body.shopName, 160) ?? '');
       }
       if (body.webhookSecret) {
-        this.setSetting('shopify_webhook_secret', body.webhookSecret.trim().slice(0, 200));
+        await this.saveEncryptedSetting(
+          'shopify_webhook_secret_enc',
+          'shopify_webhook_secret_prefix',
+          'shopify_webhook_secret',
+          body.webhookSecret.trim().slice(0, 200),
+          keys,
+          'shopify_webhook_secret',
+        );
       }
       if (Array.isArray(body.registeredWebhooks)) {
         this.setSetting('shopify_registered_webhooks_json', JSON.stringify(body.registeredWebhooks.slice(0, 10)));
@@ -3010,12 +3139,15 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     if (path === '/integrations/shopify/secret-token' && request.method === 'GET') {
       const enc = this.getSetting('shopify_access_token_enc');
       if (!enc) return Response.json({ ok: false, message: 'Shopify access token not connected.' }, { status: 404 });
-      const secretKey =
-        request.headers.get('X-Brel-Signing-Secret') ||
-        this.env.APP_SIGNING_SECRET ||
-        'brel-local-dev-secret-change-in-prod';
+      const keys = this.resolveEncryptionKeys(request);
       try {
-        const accessToken = await decryptSecret(enc, secretKey);
+        const accessToken = await this.readEncryptedSetting(
+          'shopify_access_token_enc',
+          'shopify_access_token_prefix',
+          null,
+          keys,
+          'shopify_access_token',
+        );
         return Response.json({
           ok: true,
           accessToken,
@@ -3032,6 +3164,8 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         'shopify_access_token_prefix',
         'shopify_shop_domain',
         'shopify_shop_name',
+        'shopify_webhook_secret_enc',
+        'shopify_webhook_secret_prefix',
         'shopify_webhook_secret',
         'shopify_registered_webhooks_json',
       ]) {
@@ -3207,7 +3341,22 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     }
 
     if (path === '/webhooks/shopify' && request.method === 'POST') {
-      const storedSecret = this.getSetting('shopify_webhook_secret');
+      const keys = this.resolveEncryptionKeys(request);
+      let storedSecret = '';
+      try {
+        storedSecret = await this.readEncryptedSetting(
+          'shopify_webhook_secret_enc',
+          'shopify_webhook_secret_prefix',
+          'shopify_webhook_secret',
+          keys,
+          'shopify_webhook_secret',
+        );
+      } catch {
+        return Response.json(
+          { ok: false, code: 'SHOPIFY_SECRET_DECRYPT_FAILED', message: 'Failed to decrypt Shopify signing secret.' },
+          { status: 500 },
+        );
+      }
       const envSecret = sanitizeStr(this.env.SHOPIFY_WEBHOOK_SECRET, 200) ?? '';
       const secret = storedSecret || envSecret;
       if (!secret) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computePkceChallenge, generateTotpCode } from './auth-crypto.ts';
+import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, isCurrentSecretVersion } from './auth-crypto.ts';
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
 import { verifyShopifyOAuthHmac } from './shopify-api.ts';
 import { verifyStripeAccount } from './stripe-api.ts';
@@ -2779,5 +2779,108 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('encrypts webhook secrets with v3 HKDF+AAD, supports legacy v2 fallback, and rotates DATA_ENCRYPTION_KEY cleanly', async () => {
+    // 1. Direct v3 round-trip and AAD context enforcement
+    const dek1 = 'dek-primary-secret-key-0001';
+    const dek2 = 'dek-rotated-secret-key-0002';
+    const signingKey = 'legacy-app-signing-secret';
+    const ct = await encryptSecret('whsec_super_secret_123', dek1, 'do:ws1:stripe_webhook_secret');
+    expect(isCurrentSecretVersion(ct)).toBe(true);
+    expect(ct).not.toContain('whsec_super_secret_123');
+    expect(await decryptSecret(ct, dek1, [], 'do:ws1:stripe_webhook_secret')).toBe('whsec_super_secret_123');
+    // Wrong AAD context MUST fail even with the correct key
+    await expect(decryptSecret(ct, dek1, [], 'do:ws2:stripe_webhook_secret')).rejects.toThrow();
+
+    // 2. Legacy v2 ciphertext encrypted with SHA-256(APP_SIGNING_SECRET:brel-field-v2)
+    const legacyDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${signingKey}:brel-field-v2`));
+    const legacyKey = await crypto.subtle.importKey('raw', legacyDigest, { name: 'AES-GCM' }, false, ['encrypt']);
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const legacyCtBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      legacyKey,
+      new TextEncoder().encode('rk_live_legacy_value'),
+    );
+    const legacyV2 = `v2:${base64UrlEncode(iv)}:${base64UrlEncode(new Uint8Array(legacyCtBuf))}`;
+    expect(isCurrentSecretVersion(legacyV2)).toBe(false);
+    expect(await decryptSecret(legacyV2, dek1, [signingKey], 'do:ws1:stripe_api_key')).toBe('rk_live_legacy_value');
+
+    // 3. Key rotation: encrypt under dek1, decrypt via dek2 + fallback [dek1]
+    expect(await decryptSecret(ct, dek2, [dek1], 'do:ws1:stripe_webhook_secret')).toBe('whsec_super_secret_123');
+
+    // 4. Verify Worker/DO stores Stripe & Shopify webhook secrets encrypted (v3:) with safe prefix & rotates in-place
+    const env = createMemoryWorkspaceEnv(signingKey, {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+      DATA_ENCRYPTION_KEY: dek1,
+    });
+    const stub = env.WORKSPACES!.get(env.WORKSPACES!.idFromName('ws-enc-test'));
+    const saveStripe = await stub.fetch(
+      new Request('https://workspace.internal/integrations/stripe', {
+        method: 'PUT',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Brel-Signing-Secret': signingKey,
+          'X-Brel-Encryption-Key': dek1,
+        },
+        body: JSON.stringify({ webhookSecret: 'whsec_test_encrypted_98765' }),
+      }),
+    );
+    expect(saveStripe.status).toBe(200);
+    const stripeCfg = ((await saveStripe.json()) as { config: { configured: boolean; secretPrefix: string } }).config;
+    expect(stripeCfg.configured).toBe(true);
+    expect(stripeCfg.secretPrefix).not.toContain('v3:');
+    expect(stripeCfg.secretPrefix).not.toContain('whsec_test_encrypted_98765');
+
+    // Verify encrypted Stripe webhook secret still validates HMAC after rotating dek1 -> dek2
+    const rotatedBody = JSON.stringify({ id: 'evt_rot_1', type: 'customer.created', data: { object: { id: 'cus_rot' } } });
+    const ts = Math.floor(Date.now() / 1000);
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode('whsec_test_encrypted_98765'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const sigBuf = await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(`${ts}.${rotatedBody}`));
+    const sigHex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+    const webhookRes = await stub.fetch(
+      new Request('https://workspace.internal/webhooks/stripe', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json',
+          'Stripe-Signature': `t=${ts},v1=${sigHex}`,
+          'X-Brel-Signing-Secret': signingKey,
+          'X-Brel-Encryption-Key': dek2,
+          'X-Brel-Encryption-Key-Prev': dek1,
+        },
+        body: rotatedBody,
+      }),
+    );
+    expect(webhookRes.status).toBe(200);
+
+    // Same for Shopify webhook secret encryption
+    const saveShopify = await stub.fetch(
+      new Request('https://workspace.internal/integrations/shopify', {
+        method: 'PUT',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Brel-Signing-Secret': signingKey,
+          'X-Brel-Encryption-Key': dek2,
+        },
+        body: JSON.stringify({ webhookSecret: 'shp_secret_encrypted_54321' }),
+      }),
+    );
+    expect(saveShopify.status).toBe(200);
+    const shopifyCfg = ((await saveShopify.json()) as { config: { configured: boolean; secretPrefix: string } }).config;
+    expect(shopifyCfg.configured).toBe(true);
+    expect(shopifyCfg.secretPrefix).not.toContain('v3:');
+    expect(shopifyCfg.secretPrefix).not.toContain('shp_secret_encrypted_54321');
   });
 });

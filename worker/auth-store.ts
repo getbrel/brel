@@ -4,6 +4,7 @@ import {
   generateRecoveryCodes,
   hashPassword,
   hashRecoveryCode,
+  isCurrentSecretVersion,
   randomBase64Url,
   verifyPassword,
   verifyTotpCode,
@@ -286,7 +287,8 @@ function formatPasskeyRow(r: Record<string, SqlStorageValue>): PasskeySummary {
 export async function handleAuthStoreRequest(
   sql: SqlStorage,
   request: Request,
-  signingSecret: string,
+  encryptionKey: string,
+  fallbackEncryptionKeys: string[] = [],
 ): Promise<Response> {
   ensureAuthSchema(sql);
   const url = new URL(request.url);
@@ -838,7 +840,7 @@ export async function handleAuthStoreRequest(
     if (!userRow || !secretBase32) {
       return Response.json({ ok: false, message: 'User or secret missing.' }, { status: 400 });
     }
-    const enc = await encryptSecret(secretBase32, signingSecret);
+    const enc = await encryptSecret(secretBase32, encryptionKey, `user:${userId}:totp`);
     sql.exec(
       `UPDATE auth_users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ?, updated_at = ? WHERE id = ?`,
       enc,
@@ -867,8 +869,14 @@ export async function handleAuthStoreRequest(
       return Response.json({ ok: false, code: 'TOTP_NOT_ENABLED', message: 'Authenticator app is not enabled.' }, { status: 400 });
     }
     let secretBase32: string;
+    const rawEnc = String(userRow.totp_secret_enc);
+    const totpContext = `user:${userId}:totp`;
     try {
-      secretBase32 = await decryptSecret(String(userRow.totp_secret_enc), signingSecret);
+      secretBase32 = await decryptSecret(rawEnc, encryptionKey, fallbackEncryptionKeys, totpContext);
+      if (!isCurrentSecretVersion(rawEnc)) {
+        const upgraded = await encryptSecret(secretBase32, encryptionKey, totpContext);
+        sql.exec(`UPDATE auth_users SET totp_secret_enc = ?, updated_at = ? WHERE id = ?`, upgraded, nowIso, userId);
+      }
     } catch {
       return Response.json({ ok: false, message: 'Could not decrypt authenticator secret.' }, { status: 500 });
     }
