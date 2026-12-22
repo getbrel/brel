@@ -15,10 +15,12 @@ import {
   saveStripeIntegration,
   syncShopifyOrders,
   syncStripeOrders,
+  verifySiteScript,
   type ConversionsLedgerResponse,
   type ShopifyIntegrationConfig,
   type ShortLinkRecord,
   type StripeIntegrationConfig,
+  type VerifyScriptResult,
 } from '../api.js';
 
 export type ExtensionTab = 'overview' | 'stripe' | 'shopify';
@@ -90,6 +92,11 @@ export function ConversionsView({
   const [busy, setBusy] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [scriptPlatform, setScriptPlatform] = useState<'shopify' | 'webflow' | 'wordpress' | 'custom'>('webflow');
+  const [verifyUrl, setVerifyUrl] = useState('');
+  const [verifyResult, setVerifyResult] = useState<VerifyScriptResult | null>(null);
+  const [verifyingScript, setVerifyingScript] = useState(false);
+
   const loadAll = useCallback(async () => {
     const [led, st, sh] = await Promise.all([
       fetchConversionsLedger().catch(() => null),
@@ -100,9 +107,42 @@ export function ConversionsView({
     if (st) setStripeCfg(st);
     if (sh) {
       setShopifyCfg(sh);
-      if (sh.shopDomain) setShopDomain(sh.shopDomain);
+      if (sh.shopDomain) {
+        setShopDomain(sh.shopDomain);
+        setVerifyUrl((prev) => prev || `https://${sh.shopDomain}`);
+      }
     }
   }, []);
+
+  useEffect(() => {
+    if (tab === 'shopify') setScriptPlatform('shopify');
+    else if (tab === 'stripe') setScriptPlatform('webflow');
+    setVerifyResult(null);
+  }, [tab]);
+
+  async function handleVerifyScript(e: FormEvent) {
+    e.preventDefault();
+    const raw = verifyUrl.trim();
+    if (!raw) return;
+    setVerifyingScript(true);
+    setVerifyResult(null);
+    try {
+      const res = await verifySiteScript(raw);
+      setVerifyResult(res);
+    } catch (err) {
+      setVerifyResult({
+        ok: false,
+        found: false,
+        scriptSrc: null,
+        detectedPlatform: 'generic',
+        statusCode: 0,
+        checkedUrl: raw,
+        message: err instanceof Error ? err.message : 'Could not check that URL right now.',
+      });
+    } finally {
+      setVerifyingScript(false);
+    }
+  }
 
   useEffect(() => {
     void loadAll();
@@ -348,6 +388,95 @@ export function ConversionsView({
       </button>
     </form>
   );
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://getbrel.com';
+  const scriptTagUrl =
+    origin.includes('localhost') || origin.includes('127.0.0.1') ? `${origin}/track.js` : 'https://getbrel.com/track.js';
+  const scriptSnippet = `<script defer src="${scriptTagUrl}"></script>`;
+
+  const platformHelp: Record<'shopify' | 'webflow' | 'wordpress' | 'custom', string> = {
+    shopify: 'In Shopify Admin go to Online Store → Themes → Edit code → theme.liquid, paste right before </head>, then Save.',
+    webflow: 'Webflow: Site Settings → Custom Code → Head Code. Framer: Site Settings → General → Custom Code → Start of <head>.',
+    wordpress: 'WordPress: install WPCode (or Header/Footer plugin) and paste in Head. Squarespace: Settings → Developer Tools → Code Injection → Header.',
+    custom: 'Paste in index.html <head>. For server-side Stripe Checkout Sessions, pass client_reference_id: window.brel?.getClientReferenceId().',
+  };
+
+  function renderSiteScriptCard(context: 'shopify' | 'stripe') {
+    return (
+      <div id={`site-script-card-${context}`} className="surface-card-tight" style={{ display: 'grid', gap: 12 }}>
+        <div>
+          <div className="field-label" style={{ marginBottom: 2 }}>
+            Sending shoppers to your own website first?
+          </div>
+          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+            {context === 'stripe'
+              ? 'Direct buy.stripe.com links work automatically. If your short link lands on your own website first, paste this 1 line in <head> so Brel carries the click to Stripe.'
+              : 'Paste this 1 line in your theme’s <head> so Brel keeps clicks attached across pages and return visits.'}
+          </p>
+        </div>
+
+        <div className="sandbox-preview" style={{ gap: 10 }}>
+          <code className="mono" style={{ border: 'none', background: 'none', padding: 0, fontSize: 12, wordBreak: 'break-all', flex: 1 }}>
+            {scriptSnippet}
+          </code>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void copy(`script-${context}`, scriptSnippet, 'Copied site script')}
+          >
+            {copiedId === `script-${context}` ? <Check size={14} /> : <Copy size={14} />} Copy
+          </button>
+        </div>
+
+        <div className="chip-row" role="group" aria-label="Website platform instructions">
+          {([
+            { id: 'shopify', label: 'Shopify' },
+            { id: 'webflow', label: 'Webflow / Framer' },
+            { id: 'wordpress', label: 'WordPress / Squarespace' },
+            { id: 'custom', label: 'Custom / React' },
+          ] as const).map((plat) => (
+            <button
+              key={plat.id}
+              type="button"
+              className={`chip-btn ${scriptPlatform === plat.id ? 'active' : ''}`}
+              onClick={() => setScriptPlatform(plat.id)}
+            >
+              {plat.label}
+            </button>
+          ))}
+        </div>
+
+        <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+          {platformHelp[scriptPlatform]}
+        </p>
+
+        <form onSubmit={(e) => void handleVerifyScript(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            id={`verify-script-input-${context}`}
+            className="input"
+            style={{ flex: '1 1 220px', minHeight: 36, fontSize: 13 }}
+            value={verifyUrl}
+            onChange={(e) => setVerifyUrl(e.target.value)}
+            placeholder="https://yourstore.com"
+          />
+          <button
+            id={`verify-script-btn-${context}`}
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={verifyingScript || !verifyUrl.trim()}
+          >
+            {verifyingScript ? 'Checking…' : 'Verify Script'}
+          </button>
+        </form>
+
+        {verifyResult && (
+          <div className={verifyResult.found ? 'alert-emerald' : 'alert-amber'} role="status">
+            <span>{verifyResult.message}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -624,6 +753,8 @@ export function ConversionsView({
             shopifyConnectBox
           )}
 
+          {renderSiteScriptCard('shopify')}
+
           <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
               Manual / developer setup
@@ -775,6 +906,8 @@ export function ConversionsView({
             stripeConnectForm
           )}
 
+          {renderSiteScriptCard('stripe')}
+
           <form onSubmit={handleSaveStripeWebhook} style={{ display: 'grid', gap: 10 }}>
             <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
               <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
@@ -826,9 +959,6 @@ export function ConversionsView({
                       Rotate
                     </button>
                   </div>
-                )}
-                {stripeCfg?.scriptUrl && (
-                  <pre>{`<script defer src="${stripeCfg.scriptUrl}"></script>`}</pre>
                 )}
                 <button type="submit" className="btn btn-secondary btn-sm" style={{ justifySelf: 'start' }} disabled={busy !== null}>
                   Save Secret

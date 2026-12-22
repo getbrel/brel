@@ -24,6 +24,49 @@ interface SetupWalkthroughModalProps {
 
 const STEPS = ['1. Make a Link', '2. Connect Store', '3. Check Sales'] as const;
 
+type OnboardingVertical = 'shopify' | 'stripe' | 'creator' | 'agency';
+
+const VERTICAL_PRESETS: Record<
+  OnboardingVertical,
+  { label: string; dest: string; slugPlaceholder: string; promoPlaceholder: string }
+> = {
+  shopify: {
+    label: 'Shopify Store',
+    dest: 'https://yourstore.com/products/bestseller',
+    slugPlaceholder: 'reel-drop',
+    promoPlaceholder: 'REEL15',
+  },
+  stripe: {
+    label: 'Stripe / Digital',
+    dest: 'https://buy.stripe.com/your-checkout',
+    slugPlaceholder: 'course-launch',
+    promoPlaceholder: 'LAUNCH20',
+  },
+  creator: {
+    label: 'Creator Sponsors',
+    dest: 'https://sponsorbrand.com/offer',
+    slugPlaceholder: 'sponsor-link',
+    promoPlaceholder: 'CREATOR15',
+  },
+  agency: {
+    label: 'Agency / Multi-Brand',
+    dest: 'https://clientbrand.com/offer',
+    slugPlaceholder: 'client-drop',
+    promoPlaceholder: 'VIP10',
+  },
+};
+
+const STRIPE_RESTRICTED_KEY_URL =
+  'https://dashboard.stripe.com/apikeys/create?' +
+  [
+    'name=Brel',
+    'permissions[]=rak_charge_read',
+    'permissions[]=rak_checkout_session_read',
+    'permissions[]=rak_customer_read',
+    'permissions[]=rak_invoice_read',
+    'permissions[]=rak_subscription_read',
+  ].join('&');
+
 export function SetupWalkthroughModal({
   open,
   links,
@@ -33,7 +76,9 @@ export function SetupWalkthroughModal({
   onToast,
 }: SetupWalkthroughModalProps) {
   const [step, setStep] = useState(0);
-  const [destUrl, setDestUrl] = useState('https://yourstore.com/products/launch-kit');
+  const [vertical, setVertical] = useState<OnboardingVertical>('shopify');
+  const [destUrl, setDestUrl] = useState(VERTICAL_PRESETS.shopify.dest);
+  const [destTouched, setDestTouched] = useState(false);
   const [slug, setSlug] = useState('');
   const [promoCode, setPromoCode] = useState('');
   const [creating, setCreating] = useState(false);
@@ -124,6 +169,96 @@ export function SetupWalkthroughModal({
   }
 
   const origin = window.location.origin;
+  const preset = VERTICAL_PRESETS[vertical];
+  const scriptTagUrl =
+    origin.includes('localhost') || origin.includes('127.0.0.1') ? `${origin}/track.js` : 'https://getbrel.com/track.js';
+  const scriptSnippet = `<script defer src="${scriptTagUrl}"></script>`;
+
+  function handleSelectVertical(next: OnboardingVertical) {
+    setVertical(next);
+    if (!destTouched) {
+      setDestUrl(VERTICAL_PRESETS[next].dest);
+    }
+  }
+
+  async function copySiteScript() {
+    try {
+      await navigator.clipboard.writeText(scriptSnippet);
+      onToast('Copied site script');
+    } catch {
+      onToast('Could not copy script');
+    }
+  }
+
+  const shopifyCard = (
+    <div className="surface-card-tight" style={{ display: 'grid', gap: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <ShoppingBag size={16} /> <strong>Shopify</strong>
+        </span>
+        {shopifyCfg?.accessTokenConfigured && <span className="pill-yes">Connected</span>}
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input
+          className="input"
+          style={{ flex: '1 1 180px', minHeight: 36 }}
+          value={shopDomain}
+          onChange={(e) => setShopDomain(e.target.value)}
+          placeholder="your-store.myshopify.com"
+        />
+        <a
+          className="btn btn-primary btn-sm"
+          href={shopDomain.trim() ? getShopifyOAuthStartUrl(shopDomain) : '#'}
+          style={{ textDecoration: 'none', pointerEvents: shopDomain.trim() ? 'auto' : 'none', opacity: shopDomain.trim() ? 1 : 0.5 }}
+        >
+          <ExternalLink size={13} /> Connect
+        </a>
+      </div>
+    </div>
+  );
+
+  const stripeCard = (
+    <div className="surface-card-tight" style={{ display: 'grid', gap: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CreditCard size={16} /> <strong>Stripe</strong>
+        </span>
+        {stripeCfg?.apiKeyConfigured ? (
+          <span className="pill-yes">Connected</span>
+        ) : (
+          <a
+            href={STRIPE_RESTRICTED_KEY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            <ExternalLink size={13} /> Create Read-Only Key in Stripe
+          </a>
+        )}
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input
+          className="input"
+          type="password"
+          style={{ flex: '1 1 180px', minHeight: 36 }}
+          value={stripeApiKey}
+          onChange={(e) => setStripeApiKey(e.target.value)}
+          placeholder="Paste your Stripe key (rk_…)…"
+        />
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy !== null || !stripeApiKey.trim()}
+          onClick={() => void handleConnectStripe()}
+        >
+          {busy === 'stripe' ? 'Connecting…' : 'Connect'}
+        </button>
+      </div>
+    </div>
+  );
+
+  const stripeFirst = vertical === 'stripe' || vertical === 'creator';
 
   return (
     <div
@@ -175,13 +310,31 @@ export function SetupWalkthroughModal({
                   Paste a product page or checkout link you share with customers.
                 </p>
               </div>
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div className="eyebrow">What do you sell with?</div>
+                <div className="chip-row" role="group" aria-label="Business type">
+                  {(Object.keys(VERTICAL_PRESETS) as OnboardingVertical[]).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`chip-btn ${vertical === key ? 'active' : ''}`}
+                      onClick={() => handleSelectVertical(key)}
+                    >
+                      {VERTICAL_PRESETS[key].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="field-group">
                 <label className="field-label" htmlFor="walkthrough-dest">Where should it go?</label>
                 <input
                   id="walkthrough-dest"
                   className="input"
                   value={destUrl}
-                  onChange={(e) => setDestUrl(e.target.value)}
+                  onChange={(e) => {
+                    setDestTouched(true);
+                    setDestUrl(e.target.value);
+                  }}
                 />
               </div>
               <div className="form-2col">
@@ -192,7 +345,7 @@ export function SetupWalkthroughModal({
                     className="input mono"
                     value={slug}
                     onChange={(e) => setSlug(e.target.value)}
-                    placeholder="launch-kit"
+                    placeholder={preset.slugPlaceholder}
                   />
                 </div>
                 <div className="field-group">
@@ -202,7 +355,7 @@ export function SetupWalkthroughModal({
                     className="input mono"
                     value={promoCode}
                     onChange={(e) => setPromoCode(e.target.value)}
-                    placeholder="SAVE15"
+                    placeholder={preset.promoPlaceholder}
                   />
                 </div>
               </div>
@@ -234,57 +387,17 @@ export function SetupWalkthroughModal({
                 </p>
               </div>
 
-              <div className="surface-card-tight" style={{ display: 'grid', gap: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <ShoppingBag size={16} /> <strong>Shopify</strong>
-                  </span>
-                  {shopifyCfg?.accessTokenConfigured && <span className="pill-yes">Connected</span>}
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <input
-                    className="input"
-                    style={{ flex: '1 1 180px', minHeight: 36 }}
-                    value={shopDomain}
-                    onChange={(e) => setShopDomain(e.target.value)}
-                    placeholder="your-store.myshopify.com"
-                  />
-                  <a
-                    className="btn btn-primary btn-sm"
-                    href={shopDomain.trim() ? getShopifyOAuthStartUrl(shopDomain) : '#'}
-                    style={{ textDecoration: 'none', pointerEvents: shopDomain.trim() ? 'auto' : 'none', opacity: shopDomain.trim() ? 1 : 0.5 }}
-                  >
-                    <ExternalLink size={13} /> Connect
-                  </a>
-                </div>
-              </div>
-
-              <div className="surface-card-tight" style={{ display: 'grid', gap: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <CreditCard size={16} /> <strong>Stripe</strong>
-                  </span>
-                  {stripeCfg?.apiKeyConfigured && <span className="pill-yes">Connected</span>}
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <input
-                    className="input"
-                    type="password"
-                    style={{ flex: '1 1 180px', minHeight: 36 }}
-                    value={stripeApiKey}
-                    onChange={(e) => setStripeApiKey(e.target.value)}
-                    placeholder="Paste your Stripe key…"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={busy !== null || !stripeApiKey.trim()}
-                    onClick={() => void handleConnectStripe()}
-                  >
-                    {busy === 'stripe' ? 'Connecting…' : 'Connect'}
-                  </button>
-                </div>
-              </div>
+              {stripeFirst ? (
+                <>
+                  {stripeCard}
+                  {shopifyCard}
+                </>
+              ) : (
+                <>
+                  {shopifyCard}
+                  {stripeCard}
+                </>
+              )}
             </div>
           )}
 
@@ -298,6 +411,24 @@ export function SetupWalkthroughModal({
                 <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
                   Share <code>brel.cc/{previewSlug}</code> anywhere — clicks, sales, and repeat renewals are tracked automatically with all-time history (90-day default click window, adjustable up to 1 year in Settings). Want to pull in recent orders now?
                 </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void copySiteScript()}
+                >
+                  Copy site script (track.js)
+                </button>
+                <a
+                  href={`https://brel.cc/${encodeURIComponent(previewSlug)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary btn-sm"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <ExternalLink size={13} /> Open Test Link
+                </a>
               </div>
               <div className="form-2col">
                 <button

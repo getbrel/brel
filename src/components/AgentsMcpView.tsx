@@ -36,7 +36,7 @@ const STARTER_PROMPTS = [
     label: 'Make a new promo link for my newsletter',
     tool: 'create_link',
     args: {
-      url: 'https://vancecoffee.com/products/fall-espresso-kit',
+      url: 'https://yourstore.com/promo',
       slug: `copilot-${Math.floor(100 + Math.random() * 900)}`,
       title: 'Newsletter Promo Link',
       source: 'newsletter',
@@ -51,26 +51,27 @@ const QUICK_ASK_ITEMS = [
   { label: 'Compare top links', tool: 'compare_links', args: { slugs: ['bio', 'youtube-new'], interval: '30d' } },
 ];
 
+// Replace URLs below with approved affiliate/partner links once enrolled (Raycast, Make, n8n).
 const PARTNERS = [
   {
-    eyebrow: 'NEWSLETTER & STRATEGY',
-    name: 'Claude Pro',
-    desc: 'Great for writing emails and turning your sales numbers into plain English.',
-    url: 'https://claude.ai/upgrade?ref=brel',
+    eyebrow: 'MACOS & MCP SPEED',
+    name: 'Raycast Pro',
+    desc: 'Native MCP support lets you query Brel sales and mint short links straight from your keyboard.',
+    url: 'https://www.raycast.com/pro',
     primary: true,
   },
   {
-    eyebrow: 'MOBILE VOICE Q&A',
-    name: 'ChatGPT Plus',
-    desc: 'Great for quick voice check-ins between filming or packing orders.',
-    url: 'https://chatgpt.com/pricing?ref=brel',
+    eyebrow: 'VISUAL AUTOMATIONS',
+    name: 'Make',
+    desc: 'Connect Brel sales events to Shopify, Slack, email, and spreadsheets with no-code workflows.',
+    url: 'https://www.make.com/en/pricing',
     primary: false,
   },
   {
-    eyebrow: 'KEYBOARD SPEED',
-    name: 'Cursor / Raycast',
-    desc: 'Fast keyboard workflow if you run lots of campaigns at once.',
-    url: 'https://www.cursor.com/pricing?ref=brel',
+    eyebrow: 'AI AGENT WORKFLOWS',
+    name: 'n8n Cloud',
+    desc: 'Build automated AI reporting agents that read your Brel links and send daily sales summaries.',
+    url: 'https://n8n.io/pricing/',
     primary: false,
   },
 ];
@@ -157,9 +158,17 @@ export function AgentsMcpView({ authMode, agentKeys, links, onRequireStepUp, onR
     setActivePromptIdx(idx);
     setPromptBusy(true);
     try {
+      let sampleUrl = 'https://yourstore.com/promo';
+      if (links[0]?.url) {
+        try {
+          sampleUrl = `${new URL(links[0].url).origin}/promo`;
+        } catch {
+          sampleUrl = 'https://yourstore.com/promo';
+        }
+      }
       const args =
         item.tool === 'create_link'
-          ? { ...item.args, slug: `copilot-${Math.floor(100 + Math.random() * 900)}` }
+          ? { ...item.args, url: sampleUrl, slug: `copilot-${Math.floor(100 + Math.random() * 900)}` }
           : item.tool === 'compare_links' && links.length >= 2
             ? { slugs: [links[0]!.key, links[1]!.key], interval: '30d' }
             : item.args;
@@ -504,8 +513,8 @@ export function AgentsMcpView({ authMode, agentKeys, links, onRequireStepUp, onR
           <div className="surface-card" style={{ display: 'grid', gap: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <strong style={{ fontSize: 15 }}>Pick an AI assistant</strong>
-              <span className="pill-amber" style={{ whiteSpace: 'normal' }}>
-                Partner links — helps support Brel at no extra cost
+              <span className="pill-neutral" style={{ whiteSpace: 'normal' }}>
+                Works with Brel Copilot
               </span>
             </div>
 
@@ -523,12 +532,13 @@ export function AgentsMcpView({ authMode, agentKeys, links, onRequireStepUp, onR
                     type="button"
                     className={`btn btn-sm btn-full ${partner.primary ? 'btn-primary' : 'btn-secondary'}`}
                     onClick={() => {
+                      window.open(partner.url, '_blank', 'noopener,noreferrer');
                       setPartnerPicked(partner.name);
                       setPartnerPaired(false);
-                      onToast(`Selected ${partner.name} partner referral`);
+                      onToast(`Opened ${partner.name}`);
                     }}
                   >
-                    Sign up &amp; Pair <ExternalLink size={13} />
+                    Open &amp; Pair <ExternalLink size={13} />
                   </button>
                 </div>
               ))}

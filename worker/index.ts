@@ -2643,6 +2643,200 @@ app.get('/api/integrations/stripe/conversions', async (c) => {
   );
 });
 
+function scanHtmlForTrackScript(
+  html: string,
+  baseUrl: string,
+): { found: boolean; scriptSrc: string | null; hasShopify: boolean; hasStripeLinks: boolean } {
+  const sample = html.slice(0, 262_144);
+  const lower = sample.toLowerCase();
+  let found = false;
+  let scriptSrc: string | null = null;
+  let pos = 0;
+
+  while (pos < lower.length) {
+    const start = lower.indexOf('<script', pos);
+    if (start === -1) break;
+    const afterTag = lower[start + 7] ?? '';
+    if (afterTag !== '' && !/[\s>/]/.test(afterTag)) {
+      pos = start + 7;
+      continue;
+    }
+    const end = sample.indexOf('>', start + 7);
+    if (end === -1) break;
+    const attrs = sample.slice(start + 7, end);
+    const attrsLower = attrs.toLowerCase();
+
+    let attrPos = 0;
+    while (attrPos < attrsLower.length) {
+      const srcIdx = attrsLower.indexOf('src', attrPos);
+      if (srcIdx === -1) break;
+      const before = srcIdx > 0 ? attrsLower[srcIdx - 1]! : ' ';
+      if (/[a-z0-9_-]/.test(before)) {
+        attrPos = srcIdx + 3;
+        continue;
+      }
+      let cursor = srcIdx + 3;
+      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
+      if (attrs[cursor] !== '=') {
+        attrPos = cursor;
+        continue;
+      }
+      cursor += 1;
+      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
+      let rawSrc = '';
+      const quote = attrs[cursor];
+      if (quote === '"' || quote === "'") {
+        const closeQuote = attrs.indexOf(quote, cursor + 1);
+        rawSrc = closeQuote === -1 ? attrs.slice(cursor + 1) : attrs.slice(cursor + 1, closeQuote);
+        attrPos = closeQuote === -1 ? attrs.length : closeQuote + 1;
+      } else {
+        let stop = cursor;
+        while (stop < attrs.length && !/[\s>]/.test(attrs[stop]!)) stop += 1;
+        rawSrc = attrs.slice(cursor, stop);
+        attrPos = stop;
+      }
+      const trimmedSrc = rawSrc.trim();
+      if (!trimmedSrc) continue;
+      try {
+        const resolved = new URL(trimmedSrc, baseUrl);
+        if (resolved.pathname === '/track.js' || resolved.pathname === '/s/analytics.js') {
+          found = true;
+          scriptSrc = resolved.toString();
+          break;
+        }
+      } catch {
+        // Ignore malformed script src values
+      }
+    }
+    if (found) break;
+    pos = end + 1;
+  }
+
+  const hasShopify =
+    lower.includes('cdn.shopify.com') || lower.includes('shopify.theme') || lower.includes('shopify-checkout');
+  const hasStripeLinks =
+    lower.includes('buy.stripe.com') ||
+    lower.includes('checkout.stripe.com') ||
+    lower.includes('stripe-pricing-table');
+
+  return { found, scriptSrc, hasShopify, hasStripeLinks };
+}
+
+app.post('/api/integrations/verify-script', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+
+  const limited = await enforceRateLimit(c.env, `verify-script:${auth.session.user.id}`, 15, 60_000);
+  if (limited) return limited;
+
+  const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+  const rawInput = typeof body.url === 'string' ? body.url.trim() : '';
+  if (!rawInput) {
+    return c.json({ ok: false, code: 'INVALID_URL', message: 'Enter a website URL to check.' }, 400);
+  }
+  const candidate = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
+  if (!isSafeHttpUrl(candidate)) {
+    return c.json({ ok: false, code: 'INVALID_URL', message: 'Provide a valid http(s) URL.' }, 400);
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return c.json({ ok: false, code: 'INVALID_URL', message: 'Invalid website URL.' }, 400);
+  }
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    return c.json(
+      { ok: false, code: 'BLOCKED_HOST', message: 'Private or loopback hosts cannot be verified.' },
+      400,
+    );
+  }
+
+  let currentUrl = parsed;
+  try {
+    let res: Response | null = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      if (!isSafeHttpUrl(currentUrl.toString()) || isPrivateOrLoopbackHost(currentUrl.hostname)) {
+        return c.json(
+          { ok: false, code: 'BLOCKED_HOST', message: 'Redirect to a private or unsafe host is blocked.' },
+          400,
+        );
+      }
+      res = await fetch(currentUrl.toString(), {
+        headers: {
+          'User-Agent': 'BrelBot/1.0 (+https://getbrel.com)',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+        redirect: 'manual',
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('Location');
+        if (!location) break;
+        const nextUrl = new URL(location, currentUrl);
+        if (!isSafeHttpUrl(nextUrl.toString()) || isPrivateOrLoopbackHost(nextUrl.hostname)) {
+          return c.json(
+            { ok: false, code: 'BLOCKED_HOST', message: 'Redirect to a private or unsafe host is blocked.' },
+            400,
+          );
+        }
+        if (hop === 3) {
+          res = null;
+          break;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
+
+    if (!res || !res.ok) {
+      const code = res?.status ?? 0;
+      return c.json({
+        ok: true,
+        found: false,
+        scriptSrc: null,
+        detectedPlatform: 'generic',
+        statusCode: code,
+        checkedUrl: currentUrl.toString(),
+        message:
+          code > 0
+            ? `We got HTTP ${code} from ${currentUrl.hostname}. Make sure the page is publicly accessible (no password page) and try again.`
+            : `We could not follow redirects for ${parsed.hostname}. Double-check the URL and try again.`,
+      });
+    }
+
+    const html = await res.text();
+    const scan = scanHtmlForTrackScript(html, currentUrl.toString());
+    const detectedPlatform: 'shopify' | 'stripe' | 'generic' = scan.hasShopify
+      ? 'shopify'
+      : scan.hasStripeLinks
+        ? 'stripe'
+        : 'generic';
+
+    return c.json({
+      ok: true,
+      found: scan.found,
+      scriptSrc: scan.scriptSrc,
+      detectedPlatform,
+      statusCode: res.status,
+      checkedUrl: currentUrl.toString(),
+      message: scan.found
+        ? `Found Brel tracking script on ${currentUrl.hostname}${detectedPlatform !== 'generic' ? ` (${detectedPlatform === 'shopify' ? 'Shopify' : 'Stripe'} detected)` : ''}. You're ready to track clicks across pages.`
+        : `We checked ${currentUrl.hostname} but didn't find track.js in the page HTML yet. Paste the 1-line snippet inside <head>, publish your site, and check again.`,
+    });
+  } catch {
+    return c.json({
+      ok: true,
+      found: false,
+      scriptSrc: null,
+      detectedPlatform: 'generic',
+      statusCode: 0,
+      checkedUrl: currentUrl.toString(),
+      message: `We couldn't reach ${parsed.hostname}. Double-check the URL and make sure the site is live.`,
+    });
+  }
+});
+
 const serveAnalyticsScript = (request: Request) => {
   const body = buildAnalyticsScript(readExternalOrigin(request));
   return new Response(body, {
@@ -3073,6 +3267,7 @@ app.post('/mcp', async (c) => {
 
   let workspaceSlug: string | null = null;
   let actorLabel = 'Interactive MCP';
+  let mcpRateSubject = 'anon';
 
   if (authMode === 'cloudflare-access') {
     const identity = await verifyCloudflareAccessJwt(c.req.raw, c.env);
@@ -3080,12 +3275,14 @@ app.post('/mcp', async (c) => {
     if (identity.kind === 'user') {
       workspaceSlug = identity.workspaceSlug;
       actorLabel = `${identity.name} (MCP Portal)`;
+      mcpRateSubject = `cf:${identity.email || identity.workspaceSlug}`;
     } else {
       if (!headerToken) return mcpAuthError(401, -32001, 'Service tokens must include Authorization: Bearer <agent_token>.');
       const verifiedKey = await verifyWorkspaceAgentToken(c.env, headerToken);
       if (!verifiedKey) return mcpAuthError(401, -32001, 'Invalid or revoked Brel agent key.');
       workspaceSlug = verifiedKey.workspaceSlug;
       actorLabel = verifiedKey.name;
+      mcpRateSubject = `key:${await sha256Hex(headerToken)}`;
     }
   } else {
     const rawToken = headerToken || queryToken;
@@ -3094,6 +3291,7 @@ app.post('/mcp', async (c) => {
       if (!verifiedKey) return mcpAuthError(401, -32001, 'Invalid or revoked Brel agent key.');
       workspaceSlug = verifiedKey.workspaceSlug;
       actorLabel = verifiedKey.name;
+      mcpRateSubject = `key:${await sha256Hex(rawToken)}`;
     } else {
       const verified = await requireVerifiedSession(c.req.raw, c.env);
       if (!verified.ok) {
@@ -3107,7 +3305,37 @@ app.post('/mcp', async (c) => {
       }
       workspaceSlug = sanitizeWorkspaceSlug(verified.session.user.workspaceSlug);
       actorLabel = 'Quick Ask / MCP Playground';
+      mcpRateSubject = `usr:${verified.session.user.id}`;
     }
+  }
+
+  const mcpLimited = await enforceRateLimit(
+    c.env,
+    `mcp:${workspaceSlug}:${mcpRateSubject.slice(0, 32)}`,
+    60,
+    60_000,
+  );
+  if (mcpLimited) {
+    const retryAfter = mcpLimited.headers.get('Retry-After');
+    return withMcpCors(
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32002,
+            message: 'MCP rate limit exceeded (60 requests per minute). Please retry shortly.',
+          },
+        }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(retryAfter ? { 'Retry-After': retryAfter } : {}),
+          },
+        },
+      ),
+    );
   }
 
   const mcpRes = await handleMcpRequest(

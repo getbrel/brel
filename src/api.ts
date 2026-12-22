@@ -831,3 +831,20 @@ export async function pickAbWinner(
   );
   return data.link;
 }
+
+export interface VerifyScriptResult {
+  ok: boolean;
+  found: boolean;
+  scriptSrc: string | null;
+  detectedPlatform: 'shopify' | 'stripe' | 'generic';
+  statusCode: number;
+  checkedUrl: string;
+  message: string;
+}
+
+export async function verifySiteScript(url: string): Promise<VerifyScriptResult> {
+  return requestJson<VerifyScriptResult>('/api/integrations/verify-script', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}

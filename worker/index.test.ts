@@ -2884,4 +2884,129 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(shopifyCfg.secretPrefix).not.toContain('v3:');
     expect(shopifyCfg.secretPrefix).not.toContain('shp_secret_encrypted_54321');
   });
+
+  it('verifies installed track.js script safely with SSRF checks and platform hints', async () => {
+    const env = createMemoryWorkspaceEnv('test-verify-script-secret');
+
+    const unauth = await app.request(
+      '/api/integrations/verify-script',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com' }) },
+      env,
+    );
+    expect(unauth.status).toBe(401);
+
+    const reg = await app.request(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'script-owner@getbrel.com', password: 'StrongPassword!123', name: 'Script Owner' }),
+      },
+      env,
+    );
+    expect(reg.status).toBe(201);
+    const cookie = (reg.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+
+    for (const badUrl of ['http://127.0.0.1/', 'http://169.254.169.254/latest/meta-data', 'http://10.0.0.1/']) {
+      const blocked = await app.request(
+        '/api/integrations/verify-script',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ url: badUrl }),
+        },
+        env,
+      );
+      expect(blocked.status).toBe(400);
+    }
+
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          '<!doctype html><html><head><script defer src="https://getbrel.com/track.js"></script></head><body><a href="https://buy.stripe.com/test_abc">Buy</a></body></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html' } },
+        )) as typeof fetch;
+
+      const foundRes = await app.request(
+        '/api/integrations/verify-script',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ url: 'https://merchant.example' }),
+        },
+        env,
+      );
+      expect(foundRes.status).toBe(200);
+      const foundData = (await foundRes.json()) as { ok: boolean; found: boolean; detectedPlatform: string };
+      expect(foundData.ok).toBe(true);
+      expect(foundData.found).toBe(true);
+      expect(foundData.detectedPlatform).toBe('stripe');
+
+      globalThis.fetch = (async () =>
+        new Response('<!doctype html><html><head></head><body>Plain site</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        })) as typeof fetch;
+
+      const missingRes = await app.request(
+        '/api/integrations/verify-script',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ url: 'https://merchant.example' }),
+        },
+        env,
+      );
+      expect(missingRes.status).toBe(200);
+      const missingData = (await missingRes.json()) as { ok: boolean; found: boolean };
+      expect(missingData.ok).toBe(true);
+      expect(missingData.found).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('enforces 60 req/min rate limit per key on POST /mcp', async () => {
+    const env = createMemoryWorkspaceEnv('test-mcp-rate-secret');
+    const cookie = await loginDevSession(env, 'mcp-rate@getbrel.com');
+
+    const keyRes = await app.request(
+      '/api/agent-keys',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ name: 'Rate Test Key' }),
+      },
+      env,
+    );
+    expect(keyRes.status).toBe(201);
+    const { token } = (await keyRes.json()) as { token: string };
+
+    for (let i = 0; i < 60; i += 1) {
+      const okRes = await app.request(
+        '/mcp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' }),
+        },
+        env,
+      );
+      expect(okRes.status).toBe(200);
+    }
+
+    const throttled = await app.request(
+      '/mcp',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 61, method: 'tools/list' }),
+      },
+      env,
+    );
+    expect(throttled.status).toBe(429);
+    const body = (await throttled.json()) as { error?: { code?: number } };
+    expect(body.error?.code).toBe(-32002);
+  });
 });
