@@ -385,7 +385,7 @@ export function AuthGate({
         }}
       >
         <span>
-          Brel · Ontario Business #1001855977 · Free $0 · Pro $19/mo (billed yearly) · Studio $49/mo (billed yearly)
+          Brel · Free $0 · Pro $19/mo (billed yearly) · Studio $49/mo (billed yearly)
         </span>
         <nav aria-label="Legal and support" style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
           <a href="/terms" style={{ color: 'var(--ink-secondary)', textDecoration: 'none' }}>

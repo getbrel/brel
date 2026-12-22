@@ -171,7 +171,7 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
       </main>
 
       <footer>
-        <span>Brel · Ontario Business Registration #1001855977 · Ontario, Canada</span>
+        <span>Brel · Ontario, Canada</span>
         <nav aria-label="Legal and support">
           <a href="/terms" class="${active === 'terms' ? 'active' : ''}">Terms</a>
           <a href="/privacy" class="${active === 'privacy' ? 'active' : ''}">Privacy</a>
@@ -190,8 +190,7 @@ export function renderPrivacyHtml(): string {
     `
       <h2>1. Who Operates Brel</h2>
       <p>
-        Brel (<strong>https://getbrel.com</strong> and <strong>https://brel.cc</strong>) is operated under Ontario
-        Business Registration <strong>#1001855977</strong> in Ontario, Canada. For privacy questions, data access, or
+        Brel (<strong>https://getbrel.com</strong> and <strong>https://brel.cc</strong>) is operated in Ontario, Canada. For privacy questions, data access, or
         deletion requests, contact <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
       </p>
 
@@ -273,8 +272,7 @@ export function renderTermsHtml(): string {
       <p>
         Brel provides software-as-a-service (SaaS) short link management, custom brand domains, QR codes, and Shopify
         and Stripe revenue attribution analytics at <strong>https://getbrel.com</strong> and
-        <strong>https://brel.cc</strong>. Brel is operated under Ontario Business Registration
-        <strong>#1001855977</strong> (Ontario, Canada). Contact:
+        <strong>https://brel.cc</strong>. Brel is operated in Ontario, Canada. Contact:
         <a href="mailto:support@getbrel.com">support@getbrel.com</a>.
       </p>
 
