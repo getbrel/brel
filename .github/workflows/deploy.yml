@@ -19,7 +19,6 @@ jobs:
       cancel-in-progress: false
     environment:
       name: production
-      url: ${{ steps.check.outputs.deploy_url }}
     steps:
       - name: Check Cloudflare Environment Credentials
         id: check
@@ -31,8 +30,16 @@ jobs:
           SHORT_HOST: ${{ vars.SHORT_HOST }}
           CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
           CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
+          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
         run: |
+          for val in "$CF_SAAS_ZONE_ID" "$TURNSTILE_SITE_KEY" "$CUSTOM_DOMAIN_CNAME_TARGET" "$APP_HOST" "$SHORT_HOST" "$PRODUCTION_ROUTES_JSON"; do
+            if [[ -n "$val" ]]; then
+              while IFS= read -r line; do
+                [[ -n "$line" ]] && echo "::add-mask::$line"
+              done <<< "$val"
+            fi
+          done
           if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT" ]]; then
             echo "### Cloudflare deploy secrets not configured in \`production\` environment." >> "$GITHUB_STEP_SUMMARY"
             if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -52,7 +59,6 @@ jobs:
               exit 1
             fi
             echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "deploy_url=https://${APP_HOST}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout repository
@@ -98,17 +104,15 @@ jobs:
           TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
           REQUIRE_FULL_PROD_VARS: '1'
+          WRANGLER_SEND_METRICS: 'false'
         run: node scripts/deploy-production.mjs
 
       - name: Write deployment summary
         if: steps.check.outputs.skip != 'true'
-        env:
-          APP_HOST: ${{ vars.APP_HOST }}
-          SHORT_HOST: ${{ vars.SHORT_HOST }}
         run: |
           {
             echo "### Deployed Brel to \`production\`"
             echo ""
-            echo "- **URL:** https://${APP_HOST}"
-            echo "- **Short Host:** https://${SHORT_HOST}"
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **Status:** Deployed cleanly"
           } >> "$GITHUB_STEP_SUMMARY"

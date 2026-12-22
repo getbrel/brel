@@ -152,16 +152,81 @@ if (dryRun) {
   wranglerArgs.push('--dry-run');
 }
 
+function redactOutput(text, rawSecrets) {
+  let out = typeof text === 'string' ? text : '';
+  const literals = Array.from(
+    new Set(
+      rawSecrets
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter((s) => s.length >= 3),
+    ),
+  ).sort((a, b) => b.length - a.length);
+
+  for (const secret of literals) {
+    out = out.split(secret).join('[REDACTED]');
+  }
+
+  out = out.replace(/\b(env\.[A-Z0-9_]+)\s+\("[^"]*"\)/g, '$1 ([REDACTED])');
+  out = out.replace(/Current Version ID:\s*[a-f0-9-]+/gi, 'Current Version ID: [REDACTED]');
+  return out;
+}
+
+const redactTargets = [
+  cfSaasZoneId,
+  turnstileSiteKey,
+  cnameTarget,
+  appHost,
+  shortHost,
+  process.env.CLOUDFLARE_API_TOKEN,
+  process.env.CLOUDFLARE_ACCOUNT_ID,
+  ...parsedRoutes.flatMap((entry) => [entry.pattern, entry.zone_name]),
+];
+
 try {
   fs.writeFileSync(tmpConfigPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-  console.log(`Deploying worker "${workerName}" for ${appHost} (${parsedRoutes.length} routes)...`);
+  console.log(`Deploying worker "${workerName}" (${parsedRoutes.length} routes configured)...`);
   const result = spawnSync('npx', wranglerArgs, {
     cwd: root,
-    stdio: 'inherit',
-    env: process.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
   });
   if (result.error) {
-    fail(`Failed to invoke wrangler: ${result.error.message}`);
+    fail(`Failed to invoke wrangler: ${redactOutput(result.error.message, redactTargets)}`);
+  }
+
+  const stdout = typeof result.stdout === 'string' ? result.stdout : '';
+  const stderr = typeof result.stderr === 'string' ? result.stderr : '';
+  const isTelemetryLine = (line) =>
+    /anonymous telemetry|wrangler\/telemetry|metrics collection/i.test(line);
+
+  if (result.status === 0) {
+    const safeMetricRe = /^(?:✨\s*Success! Uploaded|Total Upload:|Worker Startup Time:|Uploaded\s+)/;
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (trimmed && safeMetricRe.test(trimmed)) {
+        console.log(redactOutput(trimmed, redactTargets));
+      }
+    }
+    console.log(dryRun ? `Dry run succeeded for "${workerName}".` : `Deployed "${workerName}" cleanly.`);
+    process.exit(0);
+  }
+
+  const filteredOut = stdout
+    .split(/\r?\n/)
+    .filter((line) => !isTelemetryLine(line))
+    .join('\n')
+    .trim();
+  const filteredErr = stderr
+    .split(/\r?\n/)
+    .filter((line) => !isTelemetryLine(line))
+    .join('\n')
+    .trim();
+  if (filteredOut) {
+    process.stderr.write(`${redactOutput(filteredOut, redactTargets)}\n`);
+  }
+  if (filteredErr) {
+    process.stderr.write(`${redactOutput(filteredErr, redactTargets)}\n`);
   }
   process.exit(result.status ?? 1);
 } finally {
