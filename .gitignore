@@ -8,6 +8,7 @@ dist/
 .env.*
 !.env.example
 *.secrets.tmp.json
+wrangler.deploy.tmp.json
 
 .DS_Store
 Thumbs.db

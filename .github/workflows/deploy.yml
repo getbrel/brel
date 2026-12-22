@@ -19,7 +19,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: production
-      url: https://getbrel.com
+      url: ${{ steps.check.outputs.deploy_url }}
     steps:
       - name: Check Cloudflare Environment Credentials
         id: check
@@ -27,6 +27,11 @@ jobs:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           EVENT_NAME: ${{ github.event_name }}
+          APP_HOST: ${{ vars.APP_HOST }}
+          SHORT_HOST: ${{ vars.SHORT_HOST }}
+          CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
+          CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
+          PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
         run: |
           if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT" ]]; then
             echo "### Cloudflare deploy secrets not configured in \`production\` environment." >> "$GITHUB_STEP_SUMMARY"
@@ -36,7 +41,18 @@ jobs:
             fi
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
+            missing=()
+            [[ -n "$APP_HOST" ]] || missing+=("APP_HOST")
+            [[ -n "$SHORT_HOST" ]] || missing+=("SHORT_HOST")
+            [[ -n "$CUSTOM_DOMAIN_CNAME_TARGET" ]] || missing+=("CUSTOM_DOMAIN_CNAME_TARGET")
+            [[ -n "$CF_SAAS_ZONE_ID" ]] || missing+=("CF_SAAS_ZONE_ID")
+            [[ -n "$PRODUCTION_ROUTES_JSON" ]] || missing+=("PRODUCTION_ROUTES_JSON")
+            if [[ ${#missing[@]} -gt 0 ]]; then
+              echo "Missing required production environment variables: ${missing[*]}" >&2
+              exit 1
+            fi
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "deploy_url=https://${APP_HOST}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout repository
@@ -75,14 +91,23 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --env production
+          APP_HOST: ${{ vars.APP_HOST }}
+          SHORT_HOST: ${{ vars.SHORT_HOST }}
+          CUSTOM_DOMAIN_CNAME_TARGET: ${{ vars.CUSTOM_DOMAIN_CNAME_TARGET }}
+          CF_SAAS_ZONE_ID: ${{ vars.CF_SAAS_ZONE_ID }}
+          PRODUCTION_ROUTES_JSON: ${{ vars.PRODUCTION_ROUTES_JSON }}
+          REQUIRE_FULL_PROD_VARS: '1'
+        run: node scripts/deploy-production.mjs
 
       - name: Write deployment summary
         if: steps.check.outputs.skip != 'true'
+        env:
+          APP_HOST: ${{ vars.APP_HOST }}
+          SHORT_HOST: ${{ vars.SHORT_HOST }}
         run: |
           {
             echo "### Deployed Brel to \`production\`"
             echo ""
-            echo "- **URL:** https://getbrel.com"
-            echo "- **Short Host:** https://brel.cc"
+            echo "- **URL:** https://${APP_HOST}"
+            echo "- **Short Host:** https://${SHORT_HOST}"
           } >> "$GITHUB_STEP_SUMMARY"

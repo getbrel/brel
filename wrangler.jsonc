@@ -27,7 +27,7 @@
   "vars": {
     "APP_NAME": "Brel",
     "APP_ENV": "development",
-    "CUSTOM_DOMAIN_CNAME_TARGET": "cname.brel.cc"
+    "CUSTOM_DOMAIN_CNAME_TARGET": "cname.example.com"
   },
   "env": {
     "production": {
@@ -40,19 +40,9 @@
           }
         ]
       },
-      "routes": [
-        { "pattern": "getbrel.com", "custom_domain": true },
-        { "pattern": "www.getbrel.com", "custom_domain": true },
-        { "pattern": "brel.cc", "custom_domain": true },
-        { "pattern": "*/*", "zone_name": "brel.cc" }
-      ],
       "vars": {
         "APP_NAME": "Brel",
-        "APP_ENV": "production",
-        "APP_HOST": "getbrel.com",
-        "SHORT_HOST": "brel.cc",
-        "CUSTOM_DOMAIN_CNAME_TARGET": "cname.brel.cc",
-        "CF_SAAS_ZONE_ID": "c9f0e8337b9b6b223e9001eb7414702e"
+        "APP_ENV": "production"
       }
     }
   }

@@ -16,7 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "test": "vitest run",
     "verify:pwa": "node scripts/verify-pwa.mjs",
-    "deploy": "vite build && wrangler deploy --env production"
+    "deploy": "vite build && node scripts/deploy-production.mjs"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "^1.33.1-dev57.0",
