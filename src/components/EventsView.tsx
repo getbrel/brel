@@ -87,7 +87,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
         </div>
       )}
 
-      <div className={embedded ? '' : 'page-body'} style={embedded ? { display: 'flex', flexDirection: 'column', gap: 16 } : undefined}>
+      <div style={{ display: 'grid', gap: 16 }}>
         <div className="toolbar-row">
           <div className="toolbar-filters">
             <div className="search-box">
@@ -111,7 +111,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
                 <button
                   key={t.id}
                   type="button"
-                  className={typeFilter === t.id ? 'active' : ''}
+                  className={`seg-btn ${typeFilter === t.id ? 'active' : ''}`}
                   onClick={() => setTypeFilter(t.id)}
                 >
                   {t.label}
@@ -122,8 +122,8 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
         </div>
 
         {/* Desktop Grouped Table */}
-        <div className="desktop-only-table ios-group">
-          <div className="data-table-wrap">
+        <div className="desktop-only-table ledger-card">
+          <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -138,7 +138,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--label-secondary)' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--ink-muted)' }}>
                       No activity recorded yet
                     </td>
                   </tr>
@@ -150,7 +150,7 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
                       <td>{ev.city}, {ev.country}</td>
                       <td>{ev.device} · {ev.os}</td>
                       <td>{renderSource(ev)}</td>
-                      <td className="tnum" style={{ color: 'var(--label-secondary)' }}>
+                      <td className="tabular" style={{ color: 'var(--ink-secondary)' }}>
                         {new Date(ev.timestamp).toLocaleString()}
                       </td>
                     </tr>
@@ -162,26 +162,34 @@ export function EventsView({ events, embedded = false }: EventsViewProps) {
         </div>
 
         {/* Mobile Grouped Inset Activity List */}
-        <div className="mobile-only-list ios-group ios-divided">
+        <div className="mobile-only-list ledger-card">
           {filtered.length === 0 ? (
-            <div className="ios-row" style={{ justifyContent: 'center', color: 'var(--label-secondary)', padding: 28 }}>
+            <div style={{ display: 'flex', justifyContent: 'center', color: 'var(--ink-muted)', padding: 28, fontSize: 13.5 }}>
               No activity recorded yet
             </div>
           ) : (
-            filtered.slice(0, 60).map((ev) => (
-              <div key={ev.id} className="ios-row-stack">
+            filtered.slice(0, 60).map((ev, idx) => (
+              <div
+                key={ev.id}
+                style={{
+                  display: 'grid',
+                  gap: 6,
+                  padding: '13px 16px',
+                  borderTop: idx === 0 ? 'none' : '1px solid var(--line)',
+                }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     {renderEventBadge(ev)}
-                    <strong className="truncate" style={{ fontSize: 17 }}>
+                    <strong className="truncate" style={{ fontSize: 15 }}>
                       /{ev.slug}
                     </strong>
                   </div>
-                  <span className="tnum" style={{ fontSize: 13, color: 'var(--label-secondary)', flexShrink: 0 }}>
+                  <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-muted)', flexShrink: 0 }}>
                     {new Date(ev.timestamp).toLocaleDateString()}
                   </span>
                 </div>
-                <div style={{ fontSize: 13, color: 'var(--label-secondary)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span>{ev.city}, {ev.country}</span>
                   <span>·</span>
                   <span>{ev.device} ({ev.os})</span>

@@ -79,197 +79,403 @@ export function LibraryView({
   }
 
   return (
-    <>
+    <div>
       <div className="page-header">
-        <div className="page-header-meta">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            {onBackToLinks && (
-              <button type="button" className="btn btn-ghost btn-sm" style={{ paddingLeft: 0 }} onClick={onBackToLinks}>
-                <ArrowLeft size={16} /> Links
-              </button>
-            )}
-            <h1 className="page-title">Folders &amp; Labels</h1>
-          </div>
-          <p className="page-subtitle">Keep your links neat by folder, label, or where you share them</p>
+        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+          {onBackToLinks ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ paddingLeft: 0, marginBottom: 6, minHeight: 28, color: 'var(--ink-secondary)' }}
+              onClick={onBackToLinks}
+            >
+              <ArrowLeft size={14} /> Back to Links
+            </button>
+          ) : (
+            <div className="eyebrow">Organize links</div>
+          )}
+          <h1 className="page-title">Folders &amp; Labels</h1>
+          <p className="page-subtitle">
+            Keep your links neat by folder, label, or saved channel.
+          </p>
         </div>
       </div>
 
-      <div className="page-body">
-        <div className="segmented" style={{ maxWidth: 420 }}>
-          <button type="button" className={tab === 'collections' ? 'active' : ''} onClick={() => setTab('collections')}>
-            Folders ({folders.length})
-          </button>
-          <button type="button" className={tab === 'labels' ? 'active' : ''} onClick={() => setTab('labels')}>
-            Labels ({tags.length})
-          </button>
-          <button type="button" className={tab === 'presets' ? 'active' : ''} onClick={() => setTab('presets')}>
-            Saved Channels ({templates.length})
-          </button>
-        </div>
+      <div className="metric-tabs" role="tablist" aria-label="Organization tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'collections'}
+          className={`metric-tab ${tab === 'collections' ? 'active' : ''}`}
+          onClick={() => setTab('collections')}
+        >
+          Folders ({folders.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'labels'}
+          className={`metric-tab ${tab === 'labels' ? 'active' : ''}`}
+          onClick={() => setTab('labels')}
+        >
+          Labels ({tags.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'presets'}
+          className={`metric-tab ${tab === 'presets' ? 'active' : ''}`}
+          onClick={() => setTab('presets')}
+        >
+          Saved Channels ({templates.length})
+        </button>
+      </div>
 
+      <div style={{ display: 'grid', gap: 18 }}>
         {tab === 'collections' && (
           <>
-            <form onSubmit={handleAddFolder} className="ios-group ios-row-stack">
-              <div className="form-two-col">
-                <input className="input" placeholder="Folder name" value={folderName} onChange={(e) => setFolderName(e.target.value)} required />
-                <input className="input" placeholder="Description" value={folderDesc} onChange={(e) => setFolderDesc(e.target.value)} />
+            <form onSubmit={handleAddFolder} className="surface-card" style={{ display: 'grid', gap: 14 }}>
+              <strong style={{ fontSize: 15, color: 'var(--ink)' }}>Create a folder</strong>
+              <div className="form-2col">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="folder-name-input">
+                    Folder name
+                  </label>
+                  <input
+                    id="folder-name-input"
+                    className="input"
+                    placeholder="e.g. Spring Launch"
+                    value={folderName}
+                    onChange={(e) => setFolderName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="folder-desc-input">
+                    Description (optional)
+                  </label>
+                  <input
+                    id="folder-desc-input"
+                    className="input"
+                    placeholder="e.g. Reels and TikTok bio links"
+                    value={folderDesc}
+                    onChange={(e) => setFolderDesc(e.target.value)}
+                  />
+                </div>
               </div>
-              <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-start' }}>
-                <Plus size={15} /> Add Folder
+              <button type="submit" className="btn btn-primary btn-sm" style={{ justifySelf: 'start' }}>
+                <Plus size={14} /> Add Folder
               </button>
             </form>
 
-            <section className="ios-section">
-              <div className="ios-section-header">
-                <h2 className="ios-section-title">Saved Folders</h2>
+            <div className="ledger-card">
+              <div className="ledger-header">
+                <strong style={{ fontSize: 13.5 }}>Saved Folders</strong>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                  {folders.length} total
+                </span>
               </div>
-              <div className="ios-group ios-divided">
-                {folders.map((f) => {
-                  const count = links.filter((l) => l.folderId === f.id).length;
-                  return (
-                    <div key={f.id} className="ios-row">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                        <div className="link-favicon" style={{ background: 'var(--tint-fill)', color: 'var(--tint)' }}>
-                          <Folder size={17} />
-                        </div>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="truncate" style={{ fontWeight: 600, fontSize: 15 }}>{f.name}</div>
-                          <div className="truncate" style={{ fontSize: 13, color: 'var(--label-secondary)' }}>
-                            {f.description || 'No description'}
+              {folders.length === 0 ? (
+                <div style={{ padding: '28px 20px', color: 'var(--ink-muted)', fontSize: 13.5 }}>
+                  No folders yet. Create your first folder above to group campaign links.
+                </div>
+              ) : (
+                <div>
+                  {folders.map((f, idx) => {
+                    const count = links.filter((l) => l.folderId === f.id).length;
+                    return (
+                      <div
+                        key={f.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: '13px 18px',
+                          borderTop: idx === 0 ? 'none' : '1px solid var(--line)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              width: 34,
+                              height: 34,
+                              borderRadius: 10,
+                              background: 'var(--emerald-bg)',
+                              color: 'var(--emerald-ink)',
+                              display: 'grid',
+                              placeItems: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Folder size={16} />
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="truncate" style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink)' }}>
+                              {f.name}
+                            </div>
+                            <div className="truncate" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                              {f.description || 'No description'}
+                            </div>
                           </div>
                         </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                          <span className="pill-neutral tabular">
+                            {count} {count === 1 ? 'link' : 'links'}
+                          </span>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ color: 'var(--danger-ink)' }}
+                            aria-label={`Delete ${f.name}`}
+                            onClick={async () => {
+                              await deleteFolder(f.id);
+                              await onReload();
+                              onToast('Folder removed');
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                        <span className="nav-pill tnum">{count} links</span>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn-danger"
-                          aria-label={`Delete ${f.name}`}
-                          onClick={async () => { await deleteFolder(f.id); await onReload(); onToast('Folder removed'); }}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </>
         )}
 
         {tab === 'labels' && (
           <>
-            <form onSubmit={handleAddTag} className="ios-group ios-row-stack">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <input className="input" style={{ flex: '1 1 200px' }} placeholder="Label name (e.g. Bio Link)" value={tagName} onChange={(e) => setTagName(e.target.value)} required />
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {TAG_SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-label={`Label color ${c}`}
-                      onClick={() => setTagColor(c)}
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: '50%',
-                        background: c,
-                        border: tagColor === c ? '2px solid var(--tint)' : '2px solid #ffffff',
-                        boxShadow: '0 0 0 1px rgba(60, 60, 67, 0.2)',
-                        cursor: 'pointer',
-                      }}
-                    />
-                  ))}
+            <form onSubmit={handleAddTag} className="surface-card" style={{ display: 'grid', gap: 14 }}>
+              <strong style={{ fontSize: 15, color: 'var(--ink)' }}>Create a label</strong>
+              <div className="form-2col" style={{ alignItems: 'end' }}>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="label-name-input">
+                    Label name
+                  </label>
+                  <input
+                    id="label-name-input"
+                    className="input"
+                    placeholder="e.g. Bio Link"
+                    value={tagName}
+                    onChange={(e) => setTagName(e.target.value)}
+                    required
+                  />
                 </div>
-                <button type="submit" className="btn btn-primary btn-sm">
-                  <Plus size={15} /> Add Label
-                </button>
+                <div className="field-group">
+                  <span className="field-label">Color</span>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', minHeight: 40, flexWrap: 'wrap' }}>
+                    {TAG_SWATCHES.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        aria-label={`Label color ${c}`}
+                        className={`color-swatch ${tagColor === c ? 'active' : ''}`}
+                        style={{ background: c }}
+                        onClick={() => setTagColor(c)}
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
+              <button type="submit" className="btn btn-primary btn-sm" style={{ justifySelf: 'start' }}>
+                <Plus size={14} /> Add Label
+              </button>
             </form>
 
-            <section className="ios-section">
-              <div className="ios-section-header">
-                <h2 className="ios-section-title">Saved Labels</h2>
+            <div className="ledger-card">
+              <div className="ledger-header">
+                <strong style={{ fontSize: 13.5 }}>Saved Labels</strong>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                  {tags.length} total
+                </span>
               </div>
-              <div className="ios-group ios-divided">
-                {tags.map((t) => {
-                  const count = links.filter((l) => l.tagIds.includes(t.id)).length;
-                  return (
-                    <div key={t.id} className="ios-row">
-                      <span className="status-badge" style={{ background: `${t.color}20`, color: 'var(--label-primary)' }}>
-                        <span style={{ width: 8, height: 8, borderRadius: '50%', background: t.color }} />
-                        {t.name}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span className="nav-pill tnum">{count} links</span>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn-danger"
-                          aria-label={`Delete ${t.name}`}
-                          onClick={async () => { await deleteTag(t.id); await onReload(); onToast('Label deleted'); }}
+              {tags.length === 0 ? (
+                <div style={{ padding: '28px 20px', color: 'var(--ink-muted)', fontSize: 13.5 }}>
+                  No labels yet. Add labels like Bio Link, Reel, or Sponsor to filter your links.
+                </div>
+              ) : (
+                <div>
+                  {tags.map((t, idx) => {
+                    const count = links.filter((l) => l.tagIds.includes(t.id)).length;
+                    return (
+                      <div
+                        key={t.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: '13px 18px',
+                          borderTop: idx === 0 ? 'none' : '1px solid var(--line)',
+                        }}
+                      >
+                        <span
+                          className="status-badge"
+                          style={{ background: `${t.color}18`, color: 'var(--ink)', gap: 7 }}
                         >
-                          <Trash2 size={16} />
-                        </button>
+                          <span style={{ width: 8, height: 8, borderRadius: '50%', background: t.color }} />
+                          {t.name}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                          <span className="pill-neutral tabular">
+                            {count} {count === 1 ? 'link' : 'links'}
+                          </span>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ color: 'var(--danger-ink)' }}
+                            aria-label={`Delete ${t.name}`}
+                            onClick={async () => {
+                              await deleteTag(t.id);
+                              await onReload();
+                              onToast('Label deleted');
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </>
         )}
 
         {tab === 'presets' && (
           <>
-            <form onSubmit={handleAddPreset} className="ios-group ios-row-stack">
-              <div className="form-two-col">
-                <input className="input" placeholder="Name (e.g. Instagram Bio)" value={presetName} onChange={(e) => setPresetName(e.target.value)} required />
-                <input className="input" placeholder="Where posted (e.g. instagram)" value={utmSource} onChange={(e) => setUtmSource(e.target.value)} />
-                <input className="input" placeholder="Type (e.g. social)" value={utmMedium} onChange={(e) => setUtmMedium(e.target.value)} />
-                <input className="input" placeholder="Promotion name" value={utmCampaign} onChange={(e) => setUtmCampaign(e.target.value)} />
+            <form onSubmit={handleAddPreset} className="surface-card" style={{ display: 'grid', gap: 14 }}>
+              <strong style={{ fontSize: 15, color: 'var(--ink)' }}>Save a channel template</strong>
+              <div className="form-2col">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="channel-name-input">
+                    Channel name
+                  </label>
+                  <input
+                    id="channel-name-input"
+                    className="input"
+                    placeholder="e.g. Instagram Bio"
+                    value={presetName}
+                    onChange={(e) => setPresetName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="channel-source-input">
+                    Source (where posted)
+                  </label>
+                  <input
+                    id="channel-source-input"
+                    className="input"
+                    placeholder="e.g. instagram"
+                    value={utmSource}
+                    onChange={(e) => setUtmSource(e.target.value)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="channel-medium-input">
+                    Medium (channel type)
+                  </label>
+                  <input
+                    id="channel-medium-input"
+                    className="input"
+                    placeholder="e.g. social"
+                    value={utmMedium}
+                    onChange={(e) => setUtmMedium(e.target.value)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="channel-campaign-input">
+                    Campaign (optional)
+                  </label>
+                  <input
+                    id="channel-campaign-input"
+                    className="input"
+                    placeholder="e.g. spring-drop"
+                    value={utmCampaign}
+                    onChange={(e) => setUtmCampaign(e.target.value)}
+                  />
+                </div>
               </div>
-              <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-start' }}>
-                <Plus size={15} /> Save Channel
+              <button type="submit" className="btn btn-primary btn-sm" style={{ justifySelf: 'start' }}>
+                <Plus size={14} /> Save Channel
               </button>
             </form>
 
-            <section className="ios-section">
-              <div className="ios-section-header">
-                <h2 className="ios-section-title">Saved Channels</h2>
+            <div className="ledger-card">
+              <div className="ledger-header">
+                <strong style={{ fontSize: 13.5 }}>Saved Channels</strong>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                  {templates.length} total
+                </span>
               </div>
-              <div className="ios-group ios-divided">
-                {templates.map((t) => (
-                  <div key={t.id} className="ios-row">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                      <div className="link-favicon">
-                        <Tag size={15} />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="truncate" style={{ fontWeight: 600, fontSize: 15 }}>{t.name}</div>
-                        <div className="truncate" style={{ fontSize: 13, color: 'var(--label-secondary)' }}>
-                          Source: {t.utmSource || '—'} · Channel: {t.utmMedium || '—'} · Campaign: {t.utmCampaign || '—'}
+              {templates.length === 0 ? (
+                <div style={{ padding: '28px 20px', color: 'var(--ink-muted)', fontSize: 13.5 }}>
+                  No saved channels yet. Save reusable channel tags to apply them in one click when creating links.
+                </div>
+              ) : (
+                <div>
+                  {templates.map((t, idx) => (
+                    <div
+                      key={t.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '13px 18px',
+                        borderTop: idx === 0 ? 'none' : '1px solid var(--line)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: 10,
+                            background: 'var(--surface-subtle)',
+                            color: 'var(--ink-secondary)',
+                            display: 'grid',
+                            placeItems: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Tag size={15} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="truncate" style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink)' }}>
+                            {t.name}
+                          </div>
+                          <div className="truncate" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                            Source: {t.utmSource || '—'} · Medium: {t.utmMedium || '—'} · Campaign: {t.utmCampaign || '—'}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      <Tag size={14} style={{ color: 'var(--label-tertiary)' }} />
                       <button
                         type="button"
-                        className="icon-btn icon-btn-danger"
+                        className="icon-btn"
+                        style={{ color: 'var(--danger-ink)', flexShrink: 0 }}
                         aria-label={`Delete ${t.name}`}
-                        onClick={async () => { await deleteUtmTemplate(t.id); await onReload(); onToast('Saved channel removed'); }}
+                        onClick={async () => {
+                          await deleteUtmTemplate(t.id);
+                          await onReload();
+                          onToast('Saved channel removed');
+                        }}
                       >
-                        <Trash2 size={16} />
+                        <Trash2 size={15} />
                       </button>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </section>
+                  ))}
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
-    </>
+    </div>
   );
 }
