@@ -2643,6 +2643,74 @@ app.get('/api/integrations/stripe/conversions', async (c) => {
   );
 });
 
+function extractTagAttributeUrls(
+  sample: string,
+  lower: string,
+  tagName: string,
+  attrName: string,
+  baseUrl: string,
+): URL[] {
+  const urls: URL[] = [];
+  const openToken = `<${tagName}`;
+  const attrLower = attrName.toLowerCase();
+  let pos = 0;
+
+  while (pos < lower.length) {
+    const start = lower.indexOf(openToken, pos);
+    if (start === -1) break;
+    const afterTag = lower[start + openToken.length] ?? '';
+    if (afterTag !== '' && !/[\s>/]/.test(afterTag)) {
+      pos = start + openToken.length;
+      continue;
+    }
+    const end = sample.indexOf('>', start + openToken.length);
+    if (end === -1) break;
+    const attrs = sample.slice(start + openToken.length, end);
+    const attrsLower = attrs.toLowerCase();
+
+    let attrPos = 0;
+    while (attrPos < attrsLower.length) {
+      const idx = attrsLower.indexOf(attrLower, attrPos);
+      if (idx === -1) break;
+      const before = idx > 0 ? attrsLower[idx - 1]! : ' ';
+      if (/[a-z0-9_-]/.test(before)) {
+        attrPos = idx + attrLower.length;
+        continue;
+      }
+      let cursor = idx + attrLower.length;
+      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
+      if (attrs[cursor] !== '=') {
+        attrPos = cursor;
+        continue;
+      }
+      cursor += 1;
+      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
+      let rawVal = '';
+      const quote = attrs[cursor];
+      if (quote === '"' || quote === "'") {
+        const closeQuote = attrs.indexOf(quote, cursor + 1);
+        rawVal = closeQuote === -1 ? attrs.slice(cursor + 1) : attrs.slice(cursor + 1, closeQuote);
+        attrPos = closeQuote === -1 ? attrs.length : closeQuote + 1;
+      } else {
+        let stop = cursor;
+        while (stop < attrs.length && !/[\s>]/.test(attrs[stop]!)) stop += 1;
+        rawVal = attrs.slice(cursor, stop);
+        attrPos = stop;
+      }
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      try {
+        urls.push(new URL(trimmed, baseUrl));
+      } catch {
+        // Ignore malformed attribute URLs
+      }
+    }
+    pos = end + 1;
+  }
+
+  return urls;
+}
+
 function scanHtmlForTrackScript(
   html: string,
   baseUrl: string,
@@ -2651,73 +2719,29 @@ function scanHtmlForTrackScript(
   const lower = sample.toLowerCase();
   let found = false;
   let scriptSrc: string | null = null;
-  let pos = 0;
+  let hasShopify = lower.includes('shopify.theme') || lower.includes('shopify-checkout');
+  let hasStripeLinks = lower.includes('<stripe-pricing-table');
 
-  while (pos < lower.length) {
-    const start = lower.indexOf('<script', pos);
-    if (start === -1) break;
-    const afterTag = lower[start + 7] ?? '';
-    if (afterTag !== '' && !/[\s>/]/.test(afterTag)) {
-      pos = start + 7;
-      continue;
+  for (const u of extractTagAttributeUrls(sample, lower, 'script', 'src', baseUrl)) {
+    if (!found && (u.pathname === '/track.js' || u.pathname === '/s/analytics.js')) {
+      found = true;
+      scriptSrc = u.toString();
     }
-    const end = sample.indexOf('>', start + 7);
-    if (end === -1) break;
-    const attrs = sample.slice(start + 7, end);
-    const attrsLower = attrs.toLowerCase();
-
-    let attrPos = 0;
-    while (attrPos < attrsLower.length) {
-      const srcIdx = attrsLower.indexOf('src', attrPos);
-      if (srcIdx === -1) break;
-      const before = srcIdx > 0 ? attrsLower[srcIdx - 1]! : ' ';
-      if (/[a-z0-9_-]/.test(before)) {
-        attrPos = srcIdx + 3;
-        continue;
-      }
-      let cursor = srcIdx + 3;
-      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
-      if (attrs[cursor] !== '=') {
-        attrPos = cursor;
-        continue;
-      }
-      cursor += 1;
-      while (cursor < attrs.length && /\s/.test(attrs[cursor]!)) cursor += 1;
-      let rawSrc = '';
-      const quote = attrs[cursor];
-      if (quote === '"' || quote === "'") {
-        const closeQuote = attrs.indexOf(quote, cursor + 1);
-        rawSrc = closeQuote === -1 ? attrs.slice(cursor + 1) : attrs.slice(cursor + 1, closeQuote);
-        attrPos = closeQuote === -1 ? attrs.length : closeQuote + 1;
-      } else {
-        let stop = cursor;
-        while (stop < attrs.length && !/[\s>]/.test(attrs[stop]!)) stop += 1;
-        rawSrc = attrs.slice(cursor, stop);
-        attrPos = stop;
-      }
-      const trimmedSrc = rawSrc.trim();
-      if (!trimmedSrc) continue;
-      try {
-        const resolved = new URL(trimmedSrc, baseUrl);
-        if (resolved.pathname === '/track.js' || resolved.pathname === '/s/analytics.js') {
-          found = true;
-          scriptSrc = resolved.toString();
-          break;
-        }
-      } catch {
-        // Ignore malformed script src values
-      }
+    if (u.hostname === 'cdn.shopify.com') {
+      hasShopify = true;
     }
-    if (found) break;
-    pos = end + 1;
   }
 
-  const hasShopify =
-    lower.includes('cdn.shopify.com') || lower.includes('shopify.theme') || lower.includes('shopify-checkout');
-  const hasStripeLinks =
-    lower.includes('buy.stripe.com') ||
-    lower.includes('checkout.stripe.com') ||
-    lower.includes('stripe-pricing-table');
+  for (const u of extractTagAttributeUrls(sample, lower, 'a', 'href', baseUrl)) {
+    if (
+      u.hostname === 'buy.stripe.com' ||
+      u.hostname.endsWith('.buy.stripe.com') ||
+      u.hostname === 'checkout.stripe.com'
+    ) {
+      hasStripeLinks = true;
+      break;
+    }
+  }
 
   return { found, scriptSrc, hasShopify, hasStripeLinks };
 }
