@@ -3,6 +3,7 @@ import http from 'node:http';
 import { URL, URLSearchParams } from 'node:url';
 
 const APP_INTERNAL_BASE = process.env.BREL_INTERNAL_BASE || 'http://127.0.0.1:8787';
+const INTERNAL_ORIGIN = new URL(APP_INTERNAL_BASE);
 const GATEWAY_PUBLIC_BASE = process.env.SANDBOX_PUBLIC_BASE || 'http://127.0.0.1:12110';
 const STRIPE_API_KEY = process.env.SANDBOX_STRIPE_KEY || 'sk_test_brel_sandbox_51RealMock';
 const STRIPE_BILLING_WHSEC = process.env.SANDBOX_STRIPE_BILLING_WHSEC || 'whsec_sandbox_billing_brel';
@@ -42,11 +43,30 @@ function readBody(req) {
 function rewriteWebhookTarget(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.hostname.endsWith('.ts.net') || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
-      return `${APP_INTERNAL_BASE}${parsed.pathname}${parsed.search}`;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
     }
-  } catch {}
-  return rawUrl;
+    const allowedHost =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === INTERNAL_ORIGIN.hostname ||
+      parsed.hostname.endsWith('.ts.net');
+    if (!allowedHost) {
+      return null;
+    }
+    if (parsed.pathname === '/webhooks/stripe-billing') {
+      return new URL('/webhooks/stripe-billing', INTERNAL_ORIGIN).href;
+    }
+    const match = /^\/webhooks\/(stripe|shopify)\/([A-Za-z0-9_-]{1,128})$/.exec(parsed.pathname);
+    if (!match) {
+      return null;
+    }
+    const provider = match[1] === 'stripe' ? 'stripe' : 'shopify';
+    const token = encodeURIComponent(match[2]);
+    return `${INTERNAL_ORIGIN.origin}/webhooks/${provider}/${token}`;
+  } catch {
+    return null;
+  }
 }
 
 function signStripeHeader(rawBody, secret) {
@@ -69,6 +89,9 @@ function signShopifyQueryHmac(params, secret) {
 
 async function dispatchStripeWebhook(url, secret, event) {
   const target = rewriteWebhookTarget(url);
+  if (!target) {
+    return { ok: false, status: 0, target: null, error: 'Rejected non-local or invalid webhook URL' };
+  }
   const rawBody = JSON.stringify(event);
   const sig = signStripeHeader(rawBody, secret);
   try {
@@ -88,6 +111,9 @@ async function dispatchStripeWebhook(url, secret, event) {
 
 async function dispatchShopifyWebhook(url, topic, payload, secret) {
   const target = rewriteWebhookTarget(url);
+  if (!target) {
+    return { ok: false, status: 0, target: null, error: 'Rejected non-local or invalid webhook URL' };
+  }
   const rawBody = JSON.stringify(payload);
   const hmac = signShopifyHmacBase64(rawBody, secret);
   const webhookId = randId('wh');
@@ -119,9 +145,10 @@ const stripeState = {
 };
 
 function requireStripeAuth(req, res) {
-  const hdr = req.headers.authorization || '';
-  const match = /^Bearer\s+(.+)$/i.exec(hdr);
-  const token = match?.[1]?.trim() || '';
+  const hdr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const spaceIdx = hdr.indexOf(' ');
+  const scheme = spaceIdx === -1 ? '' : hdr.slice(0, spaceIdx).toLowerCase();
+  const token = scheme === 'bearer' ? hdr.slice(spaceIdx + 1).trim() : '';
   if (!token || (!token.startsWith('sk_') && !token.startsWith('rk_'))) {
     sendJson(res, 401, { error: { message: 'Invalid Stripe API Key provided.', code: 'api_key_invalid' } });
     return null;

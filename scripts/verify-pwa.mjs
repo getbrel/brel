@@ -55,13 +55,15 @@ function assert(cond, msg) {
 }
 
 function isRealPng(filePath) {
-  if (!fs.existsSync(filePath)) return false;
-  const fd = fs.openSync(filePath, 'r');
+  let fd;
   try {
+    fd = fs.openSync(filePath, 'r');
     const header = Buffer.alloc(8);
     return fs.readSync(fd, header, 0, 8, 0) === 8 && header.equals(PNG_MAGIC);
+  } catch {
+    return false;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
