@@ -763,6 +763,7 @@ export class LinkWorkspaceDO {
     const tokenEnc = this.getSetting('shopify_access_token_enc');
     const tokenPrefix = this.getSetting('shopify_access_token_prefix') || null;
     const registeredWebhooks = parseJsonSafe<string[]>(this.getSetting('shopify_registered_webhooks_json') || '[]', []);
+    const webhookErrors = parseJsonSafe<string[]>(this.getSetting('shopify_webhook_errors_json') || '[]', []);
     return {
       configured: tokenEnc.length > 0 || hasSecret,
       oauthConfigured: Boolean(
@@ -774,6 +775,7 @@ export class LinkWorkspaceDO {
       shopDomain: this.getSetting('shopify_shop_domain'),
       shopName: this.getSetting('shopify_shop_name'),
       registeredWebhooks,
+      webhookErrors,
       webPixelId: this.getSetting('shopify_web_pixel_id') || '',
       webhookToken,
       pixelToken,
@@ -3107,6 +3109,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         clearRefreshToken?: boolean;
         webhookSecret?: string;
         registeredWebhooks?: string[];
+        webhookErrors?: string[];
         webPixelId?: string | null;
       };
       const keys = this.resolveEncryptionKeys(request);
@@ -3166,6 +3169,13 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       if (Array.isArray(body.registeredWebhooks)) {
         this.setSetting('shopify_registered_webhooks_json', JSON.stringify(body.registeredWebhooks.slice(0, 10)));
       }
+      if (Array.isArray(body.webhookErrors)) {
+        const cleanErrors = body.webhookErrors
+          .map((e) => sanitizeStr(e, 300))
+          .filter((e): e is string => Boolean(e))
+          .slice(0, 10);
+        this.setSetting('shopify_webhook_errors_json', JSON.stringify(cleanErrors));
+      }
       if (typeof body.webPixelId === 'string') {
         this.setSetting('shopify_web_pixel_id', sanitizeStr(body.webPixelId, 160) ?? '');
       }
@@ -3223,6 +3233,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         'shopify_webhook_secret_prefix',
         'shopify_webhook_secret',
         'shopify_registered_webhooks_json',
+        'shopify_webhook_errors_json',
         'shopify_web_pixel_id',
       ]) {
         this.deleteSetting(k);

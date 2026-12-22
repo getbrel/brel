@@ -3153,10 +3153,48 @@ describe('Brel Worker & SQLite Durable Object API', () => {
       }) as typeof fetch;
 
       const callbackUrl = 'https://getbrel.com/webhooks/shopify/shpw_test';
-      const registered = await registerShopifyWebhooks('https://demo.myshopify.com', 'shpat_test', callbackUrl);
-      expect(registered).toEqual(['orders/create', 'orders/paid', 'refunds/create']);
+      const webhookRes = await registerShopifyWebhooks('https://demo.myshopify.com', 'shpat_test', callbackUrl);
+      expect(webhookRes.registered).toEqual(['orders/create', 'orders/paid', 'refunds/create']);
+      expect(webhookRes.errors).toEqual([]);
       expect(requests[0]?.url).toBe('https://demo.myshopify.com/admin/api/2026-10/graphql.json');
       expect(requests[0]?.body.variables?.webhookSubscription).toEqual({ uri: callbackUrl, format: 'JSON' });
+
+      // 5. registerShopifyWebhooks treats "already been taken" as registered and captures permission userErrors
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { variables?: { topic?: string } };
+        const topic = body.variables?.topic ?? '';
+        if (topic === 'ORDERS_CREATE') {
+          return new Response(
+            JSON.stringify({
+              data: {
+                webhookSubscriptionCreate: {
+                  webhookSubscription: null,
+                  userErrors: [{ field: ['webhookSubscription'], message: 'Address for this topic has already been taken' }],
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              webhookSubscriptionCreate: {
+                webhookSubscription: null,
+                userErrors: [{ field: ['topic'], message: 'Protected customer data access required' }],
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const userErrRes = await registerShopifyWebhooks('https://demo.myshopify.com', 'shpat_test', callbackUrl);
+      expect(userErrRes.registered).toEqual(['orders/create']);
+      expect(userErrRes.errors).toEqual([
+        'ORDERS_PAID: Protected customer data access required',
+        'REFUNDS_CREATE: Protected customer data access required',
+      ]);
     } finally {
       globalThis.fetch = origFetch;
     }

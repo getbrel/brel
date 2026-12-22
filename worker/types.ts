@@ -370,6 +370,7 @@ export interface ShopifyIntegrationConfig {
   shopDomain: string;
   shopName: string;
   registeredWebhooks: string[];
+  webhookErrors?: string[];
   webPixelId?: string;
   webhookToken: string;
   pixelToken: string;

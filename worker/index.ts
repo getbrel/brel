@@ -3072,7 +3072,8 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
     const origin = readExternalOrigin(c.req.raw);
     const callbackUrl = `${origin}/webhooks/shopify/${encodeURIComponent(cfgPayload.config.webhookToken)}`;
     const pixelUrl = `${origin}/api/pixel/shopify/${encodeURIComponent(cfgPayload.config.pixelToken)}`;
-    const registeredWebhooks = await registerShopifyWebhooks(apiBase, accessToken, callbackUrl);
+    const { registered: registeredWebhooks, errors: webhookErrors } =
+      await registerShopifyWebhooks(apiBase, accessToken, callbackUrl);
     const webPixelId = await registerShopifyWebPixel(apiBase, accessToken, {
       pixelUrl,
       cookieDays: cfgPayload.config.cookieDays,
@@ -3091,6 +3092,7 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
         refreshTokenExpiresAt,
         webhookSecret: clientSecret,
         registeredWebhooks,
+        webhookErrors,
         webPixelId: webPixelId ?? undefined,
       }),
     });
@@ -3139,10 +3141,10 @@ app.post('/api/integrations/shopify/connect', async (c) => {
     const origin = readExternalOrigin(c.req.raw);
     const callbackUrl = `${origin}/webhooks/shopify/${encodeURIComponent(cfgPayload.config.webhookToken)}`;
     const pixelUrl = `${origin}/api/pixel/shopify/${encodeURIComponent(cfgPayload.config.pixelToken)}`;
-    const registeredWebhooks =
+    const webhookResult =
       body.registerWebhooks !== false
         ? await registerShopifyWebhooks(apiBase, accessToken, callbackUrl)
-        : [];
+        : { registered: [], errors: [] };
     const webPixelId =
       body.registerWebhooks !== false
         ? await registerShopifyWebPixel(apiBase, accessToken, {
@@ -3161,7 +3163,8 @@ app.post('/api/integrations/shopify/connect', async (c) => {
         accessToken,
         clearRefreshToken: true,
         webhookSecret: body.webhookSecret?.trim() || getShopifyOAuthCreds(c.env).clientSecret || undefined,
-        registeredWebhooks,
+        registeredWebhooks: webhookResult.registered,
+        webhookErrors: webhookResult.errors,
         webPixelId: webPixelId ?? undefined,
       }),
     });

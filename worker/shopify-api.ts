@@ -278,9 +278,11 @@ export async function registerShopifyWebhooks(
   apiBase: string,
   accessToken: string,
   callbackUrl: string,
-): Promise<string[]> {
+): Promise<{ registered: string[]; errors: string[] }> {
   const registered: string[] = [];
+  const errors: string[] = [];
   for (const topic of WEBHOOK_TOPICS) {
+    const label = topic.toLowerCase().replace('_', '/');
     try {
       const data = await shopifyGraphql<{
         webhookSubscriptionCreate?: {
@@ -299,13 +301,21 @@ export async function registerShopifyWebhooks(
         { topic, webhookSubscription: { uri: callbackUrl, format: 'JSON' } },
       );
       if (data.webhookSubscriptionCreate?.webhookSubscription?.id) {
-        registered.push(topic.toLowerCase().replace('_', '/'));
+        registered.push(label);
+      } else {
+        const userErrors = data.webhookSubscriptionCreate?.userErrors ?? [];
+        const messages = userErrors.map((e) => e.message).filter((m): m is string => Boolean(m));
+        if (messages.some((m) => /already.*taken/i.test(m))) {
+          registered.push(label);
+        } else {
+          errors.push(`${topic}: ${messages.join('; ') || 'Unknown webhook error'}`);
+        }
       }
-    } catch {
-      // Continue attempting remaining webhook topics so partial permissions still report what succeeded.
+    } catch (err) {
+      errors.push(`${topic}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  return registered;
+  return { registered, errors };
 }
 
 interface ShopifyOrderEdge {
