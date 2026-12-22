@@ -109,32 +109,103 @@ export function buildShopifyOAuthAuthorizeUrl(params: {
   return `${params.publicBase}/admin/oauth/authorize?${qs.toString()}`;
 }
 
+export interface ShopifyTokenBundle {
+  accessToken: string;
+  scope: string;
+  expiresAt?: number;
+  refreshToken?: string;
+  refreshTokenExpiresAt?: number;
+}
+
+function parseShopifyTokenResponse(
+  data: {
+    access_token?: string;
+    scope?: string;
+    expires_in?: number;
+    refresh_token?: string;
+    refresh_token_expires_in?: number;
+    error_description?: string;
+    error?: string;
+  },
+  status: number,
+  ok: boolean,
+): ShopifyTokenBundle {
+  if (!ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || `Shopify OAuth exchange failed (${status})`);
+  }
+  const now = Date.now();
+  return {
+    accessToken: data.access_token,
+    scope: data.scope || '',
+    expiresAt:
+      typeof data.expires_in === 'number' && Number.isFinite(data.expires_in) && data.expires_in > 0
+        ? now + data.expires_in * 1000
+        : undefined,
+    refreshToken:
+      typeof data.refresh_token === 'string' && data.refresh_token.trim()
+        ? data.refresh_token.trim()
+        : undefined,
+    refreshTokenExpiresAt:
+      typeof data.refresh_token_expires_in === 'number' &&
+      Number.isFinite(data.refresh_token_expires_in) &&
+      data.refresh_token_expires_in > 0
+        ? now + data.refresh_token_expires_in * 1000
+        : undefined,
+  };
+}
+
 export async function exchangeShopifyAccessToken(
   apiBase: string,
   params: { clientId: string; clientSecret: string; code: string },
-): Promise<{ accessToken: string; scope: string }> {
+): Promise<ShopifyTokenBundle> {
+  const form = new URLSearchParams({
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+    code: params.code,
+    expiring: '1',
+  });
   const res = await fetch(`${apiBase}/admin/oauth/access_token`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      client_id: params.clientId,
-      client_secret: params.clientSecret,
-      code: params.code,
-    }),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: form.toString(),
   });
   const data = (await res.json().catch(() => ({}))) as {
     access_token?: string;
     scope?: string;
+    expires_in?: number;
+    refresh_token?: string;
+    refresh_token_expires_in?: number;
     error_description?: string;
     error?: string;
   };
-  if (!res.ok || !data.access_token) {
-    throw new Error(data.error_description || data.error || `Shopify OAuth exchange failed (${res.status})`);
-  }
-  return {
-    accessToken: data.access_token,
-    scope: data.scope || '',
+  return parseShopifyTokenResponse(data, res.status, res.ok);
+}
+
+export async function refreshShopifyAccessToken(
+  apiBase: string,
+  params: { clientId: string; clientSecret: string; refreshToken: string },
+): Promise<ShopifyTokenBundle> {
+  const form = new URLSearchParams({
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+    grant_type: 'refresh_token',
+    refresh_token: params.refreshToken,
+  });
+  const res = await fetch(`${apiBase}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: form.toString(),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    scope?: string;
+    expires_in?: number;
+    refresh_token?: string;
+    refresh_token_expires_in?: number;
+    error_description?: string;
+    error?: string;
   };
+  return parseShopifyTokenResponse(data, res.status, res.ok);
 }
 
 export async function shopifyGraphql<T>(

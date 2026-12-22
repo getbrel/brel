@@ -3101,6 +3101,10 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         shopDomain?: string;
         shopName?: string;
         accessToken?: string;
+        refreshToken?: string;
+        accessTokenExpiresAt?: number;
+        refreshTokenExpiresAt?: number;
+        clearRefreshToken?: boolean;
         webhookSecret?: string;
         registeredWebhooks?: string[];
         webPixelId?: string | null;
@@ -3115,6 +3119,33 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           keys,
           'shopify_access_token',
         );
+      }
+      if (body.clearRefreshToken) {
+        for (const k of [
+          'shopify_refresh_token_enc',
+          'shopify_refresh_token_prefix',
+          'shopify_access_token_expires_at',
+          'shopify_refresh_token_expires_at',
+        ]) {
+          this.deleteSetting(k);
+        }
+      } else {
+        if (body.refreshToken && body.refreshToken.trim()) {
+          await this.saveEncryptedSetting(
+            'shopify_refresh_token_enc',
+            'shopify_refresh_token_prefix',
+            null,
+            body.refreshToken.trim(),
+            keys,
+            'shopify_refresh_token',
+          );
+        }
+        if (typeof body.accessTokenExpiresAt === 'number' && Number.isFinite(body.accessTokenExpiresAt) && body.accessTokenExpiresAt > 0) {
+          this.setSetting('shopify_access_token_expires_at', String(Math.round(body.accessTokenExpiresAt)));
+        }
+        if (typeof body.refreshTokenExpiresAt === 'number' && Number.isFinite(body.refreshTokenExpiresAt) && body.refreshTokenExpiresAt > 0) {
+          this.setSetting('shopify_refresh_token_expires_at', String(Math.round(body.refreshTokenExpiresAt)));
+        }
       }
       if (body.shopDomain !== undefined) {
         this.setSetting('shopify_shop_domain', sanitizeCookieDomain(body.shopDomain));
@@ -3153,9 +3184,24 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           keys,
           'shopify_access_token',
         );
+        let refreshToken = '';
+        if (this.getSetting('shopify_refresh_token_enc')) {
+          refreshToken = await this.readEncryptedSetting(
+            'shopify_refresh_token_enc',
+            'shopify_refresh_token_prefix',
+            null,
+            keys,
+            'shopify_refresh_token',
+          );
+        }
+        const accessTokenExpiresAt = Number(this.getSetting('shopify_access_token_expires_at') || '0') || 0;
+        const refreshTokenExpiresAt = Number(this.getSetting('shopify_refresh_token_expires_at') || '0') || 0;
         return Response.json({
           ok: true,
           accessToken,
+          refreshToken,
+          accessTokenExpiresAt,
+          refreshTokenExpiresAt,
           shopDomain: this.getSetting('shopify_shop_domain'),
         });
       } catch {
@@ -3167,6 +3213,10 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       for (const k of [
         'shopify_access_token_enc',
         'shopify_access_token_prefix',
+        'shopify_refresh_token_enc',
+        'shopify_refresh_token_prefix',
+        'shopify_access_token_expires_at',
+        'shopify_refresh_token_expires_at',
         'shopify_shop_domain',
         'shopify_shop_name',
         'shopify_webhook_secret_enc',

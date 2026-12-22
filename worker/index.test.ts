@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, isCurrentSecretVersion } from './auth-crypto.ts';
 import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
-import { registerShopifyWebhooks, registerShopifyWebPixel, shopifyGraphql, verifyShopifyOAuthHmac } from './shopify-api.ts';
+import {
+  exchangeShopifyAccessToken,
+  refreshShopifyAccessToken,
+  registerShopifyWebhooks,
+  registerShopifyWebPixel,
+  shopifyGraphql,
+  verifyShopifyOAuthHmac,
+} from './shopify-api.ts';
 import { verifyStripeAccount } from './stripe-api.ts';
 import { isPrivateOrLoopbackHost, isSafeHttpUrl, parseUserAgent, sha256Hex } from './utils.ts';
 
@@ -3150,6 +3157,139 @@ describe('Brel Worker & SQLite Durable Object API', () => {
       expect(registered).toEqual(['orders/create', 'orders/paid', 'refunds/create']);
       expect(requests[0]?.url).toBe('https://demo.myshopify.com/admin/api/2026-10/graphql.json');
       expect(requests[0]?.body.variables?.webhookSubscription).toEqual({ uri: callbackUrl, format: 'JSON' });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('handles Shopify expiring offline tokens, refresh grant, and encrypted DO storage', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const seen: Array<{ contentType: string; body: string }> = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          contentType: headers.get('Content-Type') ?? '',
+          body: String(init?.body ?? ''),
+        });
+        if (String(init?.body ?? '').includes('grant_type=refresh_token')) {
+          return new Response(
+            JSON.stringify({
+              access_token: 'shpat_rotated_access',
+              scope: 'read_orders,write_pixels',
+              expires_in: 3600,
+              refresh_token: 'shprt_rotated_refresh',
+              refresh_token_expires_in: 7776000,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: 'shpat_expiring_access',
+            scope: 'read_orders,write_pixels',
+            expires_in: 3600,
+            refresh_token: 'shprt_initial_refresh',
+            refresh_token_expires_in: 7776000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const before = Date.now();
+      const exchanged = await exchangeShopifyAccessToken('https://demo.myshopify.com', {
+        clientId: 'cid',
+        clientSecret: 'csec',
+        code: 'code123',
+      });
+      expect(seen[0]?.contentType).toBe('application/x-www-form-urlencoded');
+      expect(seen[0]?.body).toContain('expiring=1');
+      expect(exchanged.accessToken).toBe('shpat_expiring_access');
+      expect(exchanged.refreshToken).toBe('shprt_initial_refresh');
+      expect(exchanged.expiresAt).toBeGreaterThanOrEqual(before + 3500 * 1000);
+      expect(exchanged.refreshTokenExpiresAt).toBeGreaterThanOrEqual(before + 7775000 * 1000);
+
+      const refreshed = await refreshShopifyAccessToken('https://demo.myshopify.com', {
+        clientId: 'cid',
+        clientSecret: 'csec',
+        refreshToken: 'shprt_initial_refresh',
+      });
+      expect(seen[1]?.contentType).toBe('application/x-www-form-urlencoded');
+      expect(seen[1]?.body).toContain('grant_type=refresh_token');
+      expect(seen[1]?.body).toContain('refresh_token=shprt_initial_refresh');
+      expect(refreshed.accessToken).toBe('shpat_rotated_access');
+      expect(refreshed.refreshToken).toBe('shprt_rotated_refresh');
+
+      // Verify DO persists refresh token encrypted (never exposed in config JSON), returns it via /secret-token, and deletes on DELETE
+      const dek = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+      const signingKey = 'test-signing-key-for-shopify-refresh';
+      const env = createMemoryWorkspaceEnv(signingKey, {
+        APP_ENV: 'production',
+        APP_HOST: 'getbrel.com',
+        SHORT_HOST: 'brel.cc',
+        DATA_ENCRYPTION_KEY: dek,
+      });
+      const stub = env.WORKSPACES!.get(env.WORKSPACES!.idFromName('ws-shopify-refresh'));
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Brel-Signing-Secret': signingKey,
+        'X-Brel-Encryption-Key': dek,
+      };
+      const saveRes = await stub.fetch(
+        new Request('https://workspace.internal/integrations/shopify/credentials', {
+          method: 'POST',
+          redirect: 'manual',
+          headers,
+          body: JSON.stringify({
+            shopDomain: 'demo.myshopify.com',
+            shopName: 'Demo Shop',
+            accessToken: 'shpat_expiring_access',
+            refreshToken: 'shprt_secret_at_rest',
+            accessTokenExpiresAt: exchanged.expiresAt,
+            refreshTokenExpiresAt: exchanged.refreshTokenExpiresAt,
+          }),
+        }),
+      );
+      expect(saveRes.status).toBe(200);
+      const saveJson = await saveRes.text();
+      expect(saveJson).not.toContain('shprt_secret_at_rest');
+      expect(saveJson).not.toContain('shpat_expiring_access');
+
+      const tokRes = await stub.fetch(
+        new Request('https://workspace.internal/integrations/shopify/secret-token', {
+          method: 'GET',
+          redirect: 'manual',
+          headers,
+        }),
+      );
+      expect(tokRes.status).toBe(200);
+      const tokData = (await tokRes.json()) as {
+        accessToken: string;
+        refreshToken: string;
+        accessTokenExpiresAt: number;
+        refreshTokenExpiresAt: number;
+      };
+      expect(tokData.accessToken).toBe('shpat_expiring_access');
+      expect(tokData.refreshToken).toBe('shprt_secret_at_rest');
+      expect(tokData.accessTokenExpiresAt).toBe(Math.round(exchanged.expiresAt!));
+      expect(tokData.refreshTokenExpiresAt).toBe(Math.round(exchanged.refreshTokenExpiresAt!));
+
+      const delRes = await stub.fetch(
+        new Request('https://workspace.internal/integrations/shopify', {
+          method: 'DELETE',
+          redirect: 'manual',
+          headers,
+        }),
+      );
+      expect(delRes.status).toBe(200);
+      const tokAfterDel = await stub.fetch(
+        new Request('https://workspace.internal/integrations/shopify/secret-token', {
+          method: 'GET',
+          redirect: 'manual',
+          headers,
+        }),
+      );
+      expect(tokAfterDel.status).toBe(404);
     } finally {
       globalThis.fetch = origFetch;
     }

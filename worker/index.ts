@@ -64,6 +64,7 @@ import {
   getShopifyOAuthCreds,
   isShopifyOAuthConfigured,
   isShopifySandboxEnabled,
+  refreshShopifyAccessToken,
   registerShopifyWebhooks,
   registerShopifyWebPixel,
   resolveShopifyApiBase,
@@ -3055,11 +3056,12 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
 
   try {
     const apiBase = resolveShopifyApiBase(c.env, shopDomain);
-    const { accessToken } = await exchangeShopifyAccessToken(apiBase, {
-      clientId,
-      clientSecret,
-      code,
-    });
+    const { accessToken, refreshToken, expiresAt, refreshTokenExpiresAt } =
+      await exchangeShopifyAccessToken(apiBase, {
+        clientId,
+        clientSecret,
+        code,
+      });
     const shopInfo = await fetchShopifyShopInfo(apiBase, accessToken);
     const cfgRes = await forwardToWorkspace(c.env, ws, '/integrations/shopify');
     const cfgPayload = (await cfgRes.json()) as { config: ShopifyIntegrationConfig };
@@ -3084,6 +3086,9 @@ app.get('/api/integrations/shopify/oauth/callback', async (c) => {
         shopDomain,
         shopName: shopInfo.name,
         accessToken,
+        refreshToken,
+        accessTokenExpiresAt: expiresAt,
+        refreshTokenExpiresAt,
         webhookSecret: clientSecret,
         registeredWebhooks,
         webPixelId: webPixelId ?? undefined,
@@ -3154,6 +3159,7 @@ app.post('/api/integrations/shopify/connect', async (c) => {
         shopDomain,
         shopName: shopInfo.name,
         accessToken,
+        clearRefreshToken: true,
         webhookSecret: body.webhookSecret?.trim() || getShopifyOAuthCreds(c.env).clientSecret || undefined,
         registeredWebhooks,
         webPixelId: webPixelId ?? undefined,
@@ -3174,9 +3180,62 @@ app.post('/api/integrations/shopify/sync', async (c) => {
   if (!tokenRes.ok) {
     return c.json({ ok: false, message: 'Connect a Shopify store first before syncing.' }, 400);
   }
-  const { accessToken, shopDomain } = (await tokenRes.json()) as { accessToken: string; shopDomain: string };
+  const {
+    accessToken: initialAccessToken,
+    refreshToken,
+    accessTokenExpiresAt,
+    shopDomain,
+  } = (await tokenRes.json()) as {
+    accessToken: string;
+    refreshToken?: string;
+    accessTokenExpiresAt?: number;
+    shopDomain: string;
+  };
+  const apiBase = resolveShopifyApiBase(c.env, shopDomain);
+  let activeAccessToken = initialAccessToken;
+  let refreshedThisRequest = false;
+
+  const tryRefreshToken = async (): Promise<boolean> => {
+    if (!refreshToken || refreshedThisRequest) return false;
+    const { clientId, clientSecret } = getShopifyOAuthCreds(c.env);
+    if (!clientId || !clientSecret) return false;
+    refreshedThisRequest = true;
+    const rotated = await refreshShopifyAccessToken(apiBase, {
+      clientId,
+      clientSecret,
+      refreshToken,
+    });
+    activeAccessToken = rotated.accessToken;
+    await forwardToWorkspace(c.env, ws, '/integrations/shopify/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accessToken: rotated.accessToken,
+        refreshToken: rotated.refreshToken ?? refreshToken,
+        accessTokenExpiresAt: rotated.expiresAt,
+        refreshTokenExpiresAt: rotated.refreshTokenExpiresAt,
+      }),
+    });
+    return true;
+  };
+
   try {
-    const orders = await fetchRecentShopifyOrders(resolveShopifyApiBase(c.env, shopDomain), accessToken, 25);
+    if (refreshToken && accessTokenExpiresAt && Date.now() >= accessTokenExpiresAt - 120_000) {
+      await tryRefreshToken();
+    }
+    let orders: Array<Record<string, unknown>>;
+    try {
+      orders = await fetchRecentShopifyOrders(apiBase, activeAccessToken, 25);
+    } catch (fetchErr) {
+      const msg = fetchErr instanceof Error ? fetchErr.message : '';
+      if (refreshToken && !refreshedThisRequest && /\b401\b|unauthorized/i.test(msg)) {
+        const refreshed = await tryRefreshToken();
+        if (!refreshed) throw fetchErr;
+        orders = await fetchRecentShopifyOrders(apiBase, activeAccessToken, 25);
+      } else {
+        throw fetchErr;
+      }
+    }
     return forwardToWorkspace(c.env, ws, '/integrations/shopify/ingest-sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
