@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Filter, X } from 'lucide-react';
-import type { SaleLedgerRecord, ShortLinkRecord } from '../api.js';
+import { ArrowLeft, ChevronDown, ChevronRight, Filter, X } from 'lucide-react';
+import type { AnalyticsEventRecord, AnalyticsSaleRecord, ShortLinkRecord } from '../api.js';
 import {
   buildFunnel,
   buildKpis,
@@ -9,12 +9,23 @@ import {
   formatCurrency,
   formatPct,
   getPriorRange,
+  intervalMs,
   leakReason,
   perClickCents,
   priorLabel,
   type PeriodTotals,
   type RateRow,
 } from '../analytics/insights.js';
+import {
+  buildOrderJourney,
+  EMPTY_LAG,
+  EMPTY_WATERFALL,
+  formatDuration,
+  normalizeRecoveryBucket,
+  RECOVERY_LABELS,
+  type MoneyWaterfall,
+  type TimeToPurchaseResult,
+} from '../analytics/phase2.js';
 import { duckDbEngine, type AnalyticsFilters } from '../duckdb/engine.js';
 
 interface LinkDeepDiveProps {
@@ -22,7 +33,8 @@ interface LinkDeepDiveProps {
   filters: AnalyticsFilters;
   datasetVersion: number;
   linkRecord?: ShortLinkRecord;
-  sales: SaleLedgerRecord[];
+  events: AnalyticsEventRecord[];
+  sales: AnalyticsSaleRecord[];
   overallPerClickCents: number | null;
   onClose: () => void;
   onSaveDestination: (url: string) => Promise<boolean>;
@@ -36,6 +48,8 @@ interface DeepDiveData {
   systems: RateRow[];
   cities: RateRow[];
   qr: RateRow[];
+  waterfall: MoneyWaterfall;
+  lag: TimeToPurchaseResult;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -45,19 +59,6 @@ const STATUS_LABELS: Record<string, string> = {
   disputed: 'Disputed',
   dispute_lost: 'Dispute lost',
 };
-
-function matchLabel(src: string): string {
-  const s = (src || '').toLowerCase();
-  if (s.includes('promo') || s.includes('discount') || s.includes('coupon')) return 'Discount code';
-  if (s.includes('lead') || s.includes('customer') || s.includes('sub') || s.includes('repeat')) return 'Returning buyer';
-  return 'Link click';
-}
-
-function formatWhen(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
 
 const MIN_RATE_CLICKS = 5;
 
@@ -94,6 +95,7 @@ export function LinkDeepDive({
   filters,
   datasetVersion,
   linkRecord,
+  events,
   sales,
   overallPerClickCents,
   onClose,
@@ -101,6 +103,7 @@ export function LinkDeepDive({
   onFilterToLink,
 }: LinkDeepDiveProps) {
   const [data, setData] = useState<DeepDiveData | null>(null);
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [destUrl, setDestUrl] = useState(linkRecord?.url ?? '');
   const [editingDest, setEditingDest] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -108,6 +111,7 @@ export function LinkDeepDive({
   useEffect(() => {
     setDestUrl(linkRecord?.url ?? '');
     setEditingDest(false);
+    setExpandedOrderId(null);
   }, [slug, linkRecord?.url]);
 
   useEffect(() => {
@@ -121,12 +125,25 @@ export function LinkDeepDive({
       duckDbEngine.getBuyRates('os', f, 5),
       duckDbEngine.getBuyRates('city', f, 5),
       duckDbEngine.getQrSplit(f),
+      duckDbEngine.getMoneyWaterfall(f),
+      duckDbEngine.getTimeToPurchase(f),
     ])
-      .then(([totals, prior, devices, systems, cities, qr]) => {
-        if (!cancelled) setData({ totals, prior, devices, systems, cities, qr });
+      .then(([totals, prior, devices, systems, cities, qr, waterfall, lag]) => {
+        if (!cancelled) setData({ totals, prior, devices, systems, cities, qr, waterfall, lag });
       })
       .catch(() => {
-        if (!cancelled) setData({ totals: EMPTY_TOTALS, prior: null, devices: [], systems: [], cities: [], qr: [] });
+        if (!cancelled) {
+          setData({
+            totals: EMPTY_TOTALS,
+            prior: null,
+            devices: [],
+            systems: [],
+            cities: [],
+            qr: [],
+            waterfall: EMPTY_WATERFALL,
+            lag: EMPTY_LAG,
+          });
+        }
       });
     return () => {
       cancelled = true;
@@ -146,14 +163,21 @@ export function LinkDeepDive({
     };
   }, [onClose]);
 
-  const recentOrders = useMemo(
-    () =>
-      sales
-        .filter((s) => s.slug === slug)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 8),
-    [sales, slug],
-  );
+  const { recentOrders, showingEarlierOrders } = useMemo(() => {
+    const forSlug = sales
+      .filter((s) => s.slug === slug)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const span = intervalMs(filters.interval);
+    if (span === null) {
+      return { recentOrders: forSlug.slice(0, 10), showingEarlierOrders: false };
+    }
+    const cutoff = Date.now() - span;
+    const inRange = forSlug.filter((s) => Date.parse(s.createdAt) >= cutoff);
+    if (inRange.length > 0) {
+      return { recentOrders: inRange.slice(0, 10), showingEarlierOrders: false };
+    }
+    return { recentOrders: forSlug.slice(0, 5), showingEarlierOrders: forSlug.length > 0 };
+  }, [sales, slug, filters.interval]);
 
   const totals = data?.totals ?? EMPTY_TOTALS;
   const kpis = buildKpis(totals, data?.prior ?? null);
@@ -161,6 +185,10 @@ export function LinkDeepDive({
   const leak = leakReason(totals, overallPerClickCents);
   const qrRow = data?.qr.find((r) => r.key === 'QR code scans');
   const compare = priorLabel(filters.interval);
+  const wf = data?.waterfall ?? EMPTY_WATERFALL;
+  const wfRefunds = wf.refundedCents + wf.disputedCents;
+  const lag = data?.lag ?? EMPTY_LAG;
+  const maxLagCount = Math.max(...lag.buckets.map((b) => b.count), 0);
 
   async function handleSave() {
     if (!destUrl.trim()) return;
@@ -228,6 +256,30 @@ export function LinkDeepDive({
               </div>
               {compare && <p className="dd-muted" style={{ fontSize: 11.5, marginTop: -6 }}>Changes are {compare}.</p>}
 
+              {wf.orderCount > 0 && (
+                <section className="dd-section" id="dd-money-waterfall">
+                  <h3>Money kept</h3>
+                  <div className="dd-wf-grid">
+                    <div className="dd-wf-cell">
+                      <span>Gross</span>
+                      <strong className="mono">{formatCurrency(wf.grossCents)}</strong>
+                    </div>
+                    <div className="dd-wf-cell">
+                      <span>Tax out</span>
+                      <strong className="mono">{wf.taxCents > 0 ? `−${formatCurrency(wf.taxCents)}` : '$0'}</strong>
+                    </div>
+                    <div className="dd-wf-cell">
+                      <span>Refunds</span>
+                      <strong className="mono">{wfRefunds > 0 ? `−${formatCurrency(wfRefunds)}` : '$0'}</strong>
+                    </div>
+                    <div className="dd-wf-cell net">
+                      <span>Net</span>
+                      <strong className="mono">{formatCurrency(wf.netKeptCents)}</strong>
+                    </div>
+                  </div>
+                </section>
+              )}
+
               <section className="dd-section">
                 <h3>From click to order</h3>
                 <div className="dd-funnel">
@@ -254,6 +306,31 @@ export function LinkDeepDive({
                 </div>
               </section>
 
+              {lag.matchedOrders > 0 && (
+                <section className="dd-section" id="dd-time-to-buy">
+                  <div className="dd-section-head">
+                    <h3>Time to buy</h3>
+                    {lag.medianSeconds !== null && (
+                      <span className="pill-yes mono">Median {formatDuration(lag.medianSeconds)}</span>
+                    )}
+                  </div>
+                  <div className="lag-list compact">
+                    {lag.buckets.map((b) => {
+                      const width = maxLagCount > 0 && b.count > 0 ? Math.max(4, Math.round((b.count / maxLagCount) * 100)) : 0;
+                      return (
+                        <div key={b.key} className="lag-row">
+                          <span className="lag-label">{b.label}</span>
+                          <div className="dd-rate-track" aria-hidden="true" style={{ marginTop: 0 }}>
+                            <span style={{ width: `${width}%` }} />
+                          </div>
+                          <span className="lag-val mono">{b.sharePct}%</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               <section className="dd-section">
                 <h3>Who buys</h3>
                 <p className="dd-hint">Share of clicks that turned into an order.</p>
@@ -277,36 +354,79 @@ export function LinkDeepDive({
                 </section>
               )}
 
-              <section className="dd-section">
+              <section className="dd-section" id="dd-recent-orders">
                 <h3>Recent orders</h3>
+                <p className="dd-hint">Tap an order to see how it connected back to this link.</p>
+                {showingEarlierOrders && (
+                  <p className="dd-hint" style={{ color: 'var(--amber-ink)' }}>
+                    No orders in this date window — showing earlier orders for this link.
+                  </p>
+                )}
                 {recentOrders.length === 0 ? (
                   <p className="dd-empty">No orders matched to this link yet.</p>
                 ) : (
                   <div className="dd-orders">
-                    {recentOrders.map((s) => (
-                      <div key={s.id} className="dd-order">
-                        <div style={{ minWidth: 0 }}>
-                          <div className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)' }}>
-                            {s.paymentProcessor === 'shopify' ? 'Shopify' : 'Stripe'} ·{' '}
-                            {s.shopifyOrderId ? `#${s.shopifyOrderId}` : s.invoiceId || s.id}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
-                            {formatWhen(s.createdAt)} · {matchLabel(s.attributionSource)}
-                          </div>
+                    {recentOrders.map((s) => {
+                      const open = expandedOrderId === s.id;
+                      const journey = open ? buildOrderJourney(s, events, linkRecord?.title ?? undefined) : null;
+                      const orderRef = s.shopifyOrderId ? `#${s.shopifyOrderId}` : s.invoiceId || s.id;
+                      return (
+                        <div key={s.id} className={`dd-order-card ${open ? 'open' : ''}`}>
+                          <button
+                            type="button"
+                            className="dd-order-btn"
+                            aria-expanded={open}
+                            onClick={() => setExpandedOrderId(open ? null : s.id)}
+                          >
+                            <div style={{ minWidth: 0, textAlign: 'left' }}>
+                              <div className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)' }}>
+                                {s.paymentProcessor === 'shopify' ? 'Shopify' : 'Stripe'} · {orderRef}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                                {RECOVERY_LABELS[normalizeRecoveryBucket(s.attributionSource)]}
+                                {' · '}
+                                {STATUS_LABELS[s.status] ?? s.status}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              <div style={{ textAlign: 'right' }}>
+                                <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--emerald-ink)' }}>
+                                  {formatCurrency(s.effectiveCents)}
+                                </div>
+                                <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                                  {new Date(s.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                                </div>
+                              </div>
+                              {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                            </div>
+                          </button>
+
+                          {open && journey && (
+                            <div className="journey-trace" id={`journey-${s.id}`}>
+                              <div className="journey-meta">
+                                <span>{journey.whereLabel}</span>
+                                {journey.lagLabel && <span className="mono">{journey.lagLabel} lag</span>}
+                              </div>
+                              {journey.steps.map((step, i) => (
+                                <div key={`${s.id}-${i}`} className="trace-step">
+                                  <span className={`trace-dot trace-${step.tone}`} aria-hidden="true" />
+                                  <div className="trace-copy">
+                                    <strong>{step.label}</strong>
+                                    <span>{step.detail}</span>
+                                  </div>
+                                  <span className="trace-time mono">{step.timeLabel}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div style={{ textAlign: 'right' }}>
-                          <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--emerald-ink)' }}>
-                            {formatCurrency(s.effectiveCents)}
-                          </div>
-                          <div style={{ fontSize: 11, color: s.status === 'paid' ? 'var(--ink-muted)' : 'var(--danger-ink)' }}>
-                            {STATUS_LABELS[s.status] ?? s.status}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
-                <p className="dd-hint" style={{ marginTop: 8 }}>Amounts are before tax and after refunds. No shopper names or emails are stored.</p>
+                <p className="dd-hint" style={{ marginTop: 4 }}>
+                  Amounts are before tax and after refunds. No shopper names or emails are stored.
+                </p>
               </section>
             </>
           )}

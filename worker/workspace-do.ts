@@ -5,6 +5,7 @@ import type {
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
+  AnalyticsSaleRecord,
   CustomDomainRecord,
   CustomerAttributionRecord,
   EngagementSummary,
@@ -3732,6 +3733,57 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         taxCents: Number(r.tax_cents) || 0,
       }));
       return Response.json({ ok: true, count: events.length, events });
+    }
+
+    // ─── ZERO-PII SALES FEED FOR ANALYTICS / DUCKDB-WASM ──────────────────────
+    if (path === '/sales' && request.method === 'GET') {
+      const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit')) || 2000));
+      const rows = this.state.storage.sql
+        .exec(
+          `SELECT id, event_id, link_id, slug, customer_id, click_id, invoice_id,
+                  payment_processor, shopify_order_id, currency, gross_amount_cents,
+                  tax_cents, net_amount_cents, refunded_cents, effective_cents,
+                  status, attribution_source, created_at, updated_at
+           FROM sales_records ORDER BY created_at DESC LIMIT ?`,
+          limit,
+        )
+        .toArray();
+      const fnv1aHex = (input: string): string => {
+        let h = 0x811c9dc5;
+        for (let i = 0; i < input.length; i += 1) {
+          h ^= input.charCodeAt(i);
+          h = Math.imul(h, 0x01000193);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+      };
+      const toBuyerKey = (raw: unknown): string => {
+        const str = typeof raw === 'string' ? raw.trim() : '';
+        if (!str) return '';
+        if (str.includes('@')) return `buyer_${fnv1aHex(str.toLowerCase())}`;
+        return str;
+      };
+      const sales: AnalyticsSaleRecord[] = rows.map((r) => ({
+        id: String(r.id),
+        eventId: String(r.event_id),
+        linkId: String(r.link_id),
+        slug: String(r.slug),
+        buyerKey: toBuyerKey(r.customer_id),
+        clickId: String(r.click_id ?? ''),
+        invoiceId: String(r.invoice_id ?? ''),
+        paymentProcessor: String(r.payment_processor ?? 'stripe'),
+        shopifyOrderId: String(r.shopify_order_id ?? ''),
+        currency: String(r.currency ?? 'usd'),
+        grossAmountCents: Number(r.gross_amount_cents) || 0,
+        taxCents: Number(r.tax_cents) || 0,
+        netAmountCents: Number(r.net_amount_cents) || 0,
+        refundedCents: Number(r.refunded_cents) || 0,
+        effectiveCents: Number(r.effective_cents) || 0,
+        status: String(r.status) as SaleStatus,
+        attributionSource: String(r.attribution_source ?? ''),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+      return Response.json({ ok: true, count: sales.length, sales });
     }
 
     if (path === '/analytics/summary' && request.method === 'GET') {

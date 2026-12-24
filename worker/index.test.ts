@@ -614,6 +614,44 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(eventsRes.status).toBe(200);
     const eventsJson = (await eventsRes.json()) as { ok: boolean; count: number; events: unknown[] };
     expect(eventsJson.count).toBeGreaterThan(1100);
+
+    // Zero-PII /api/sales endpoint rejects unauthenticated requests and never leaks raw emails
+    const unauthSales = await app.request('/api/sales', {}, env);
+    expect(unauthSales.status).toBe(401);
+
+    const salesRes = await app.request(
+      '/api/sales?limit=2000',
+      { headers: { Cookie: sessionCookie } },
+      env,
+    );
+    expect(salesRes.status).toBe(200);
+    const salesJson = (await salesRes.json()) as {
+      ok: boolean;
+      count: number;
+      sales: Array<{
+        id: string;
+        buyerKey: string;
+        clickId: string;
+        grossAmountCents: number;
+        taxCents: number;
+        netAmountCents: number;
+        refundedCents: number;
+        effectiveCents: number;
+        attributionSource: string;
+      }>;
+    };
+    expect(salesJson.ok).toBe(true);
+    expect(salesJson.count).toBeGreaterThan(0);
+    for (const s of salesJson.sales) {
+      expect(s.buyerKey.includes('@')).toBe(false);
+      expect(typeof s.grossAmountCents).toBe('number');
+      expect(typeof s.taxCents).toBe('number');
+      expect(typeof s.netAmountCents).toBe('number');
+      expect(typeof s.refundedCents).toBe('number');
+      expect(typeof s.effectiveCents).toBe('number');
+      expect(typeof s.attributionSource).toBe('string');
+      expect(typeof s.clickId).toBe('string');
+    }
   });
 
   it('supports revocable agent API keys and spec-compliant MCP Streamable HTTP tools, resources, and prompts', async () => {

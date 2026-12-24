@@ -338,6 +338,29 @@ export interface SaleLedgerRecord {
   updatedAt: string;
 }
 
+/** Zero-PII sale record exposed to analytics/DuckDB (`/api/sales`). */
+export interface AnalyticsSaleRecord {
+  id: string;
+  eventId: string;
+  linkId: string;
+  slug: string;
+  buyerKey: string;
+  clickId: string;
+  invoiceId: string;
+  paymentProcessor: string;
+  shopifyOrderId: string;
+  currency: string;
+  grossAmountCents: number;
+  taxCents: number;
+  netAmountCents: number;
+  refundedCents: number;
+  effectiveCents: number;
+  status: SaleStatus;
+  attributionSource: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StripeWebhookEventLog {
   id: string;
   eventType: string;

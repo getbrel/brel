@@ -2218,6 +2218,14 @@ app.get('/api/events', async (c) => {
   return forwardToWorkspace(c.env, ws, `/events${search}`, undefined, c.req.raw);
 });
 
+app.get('/api/sales', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const search = new URL(c.req.url).search;
+  return forwardToWorkspace(c.env, ws, `/sales${search}`, undefined, c.req.raw);
+});
+
 app.get('/api/analytics/summary', async (c) => {
   const auth = await requireVerifiedSession(c.req.raw, c.env);
   if (!auth.ok) return auth.response;

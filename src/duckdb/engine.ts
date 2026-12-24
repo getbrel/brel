@@ -1,5 +1,11 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
-import type { AnalyticsEventRecord, ShortLinkRecord } from '../api.js';
+import type {
+  AnalyticsEventRecord,
+  AnalyticsSaleRecord,
+  FolderRecord,
+  ShortLinkRecord,
+  TagRecord,
+} from '../api.js';
 import {
   aggregateLinks,
   aggregateQrSplit,
@@ -13,6 +19,27 @@ import {
   type RateRow,
   type TimeRange,
 } from '../analytics/insights.js';
+import {
+  aggregateBuyingHeatmap,
+  aggregateGroupRollup,
+  aggregateMoneyWaterfall,
+  aggregateRecovery,
+  aggregateTimeToPurchase,
+  buildHeatmapFromBuckets,
+  EMPTY_HEATMAP,
+  EMPTY_LAG,
+  EMPTY_RECOVERY,
+  EMPTY_WATERFALL,
+  RECOVERY_LABELS,
+  summarizeLagSeconds,
+  type GroupBy,
+  type GroupRollupRow,
+  type HeatmapResult,
+  type MoneyWaterfall,
+  type RecoveryBucket,
+  type RecoverySummary,
+  type TimeToPurchaseResult,
+} from '../analytics/phase2.js';
 
 const LOST_SQL = LOST_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
 const REFUND_SQL = REFUND_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
@@ -81,6 +108,8 @@ export interface AnalyticsFilters {
   utmCampaign?: string;
   colo?: string;
   qr?: string;
+  folderId?: string;
+  tagId?: string;
 }
 
 export interface OverviewTotals {
@@ -199,11 +228,12 @@ function toSqlTimestamp(ms: number): string {
  * Builds the WHERE clause for the dashboard filters. When `range` is given it
  * replaces the rolling interval cutoff (used for prior-period comparisons).
  */
-export function buildWhereClause(filters: AnalyticsFilters, range?: TimeRange): string {
+export function buildWhereClause(filters: AnalyticsFilters, range?: TimeRange, tablePrefix = ''): string {
+  const p = tablePrefix;
   const clauses: string[] = ['1=1'];
 
   if (range) {
-    clauses.push(`ts >= ${toSqlTimestamp(range.startMs)}`, `ts < ${toSqlTimestamp(range.endMs)}`);
+    clauses.push(`${p}ts >= ${toSqlTimestamp(range.startMs)}`, `${p}ts < ${toSqlTimestamp(range.endMs)}`);
   } else if (filters.interval !== 'all') {
     const now = Date.now();
     const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
@@ -214,7 +244,7 @@ export function buildWhereClause(filters: AnalyticsFilters, range?: TimeRange): 
       '90d': 90 * 86400_000,
     };
     const cutoff = new Date(now - msMap[filters.interval]).toISOString().replace('Z', '');
-    clauses.push(`ts >= TIMESTAMP ${escapeSqlLiteral(cutoff)}`);
+    clauses.push(`${p}ts >= TIMESTAMP ${escapeSqlLiteral(cutoff)}`);
   }
 
   const eqMap: Array<[keyof AnalyticsFilters, string]> = [
@@ -238,18 +268,116 @@ export function buildWhereClause(filters: AnalyticsFilters, range?: TimeRange): 
     const val = filters[field];
     if (typeof val === 'string' && val.length > 0) {
       if (val === '(none)') {
-        clauses.push(`COALESCE(${col}, '') = ''`);
+        clauses.push(`COALESCE(${p}${col}, '') = ''`);
       } else {
-        clauses.push(`${col} = ${escapeSqlLiteral(val)}`);
+        clauses.push(`${p}${col} = ${escapeSqlLiteral(val)}`);
       }
     }
   }
 
   if (filters.qr === '0' || filters.qr === '1') {
-    clauses.push(`qr = ${filters.qr === '1' ? 1 : 0}`);
+    clauses.push(`${p}qr = ${filters.qr === '1' ? 1 : 0}`);
+  }
+
+  if (filters.folderId) {
+    if (filters.folderId === '(none)') {
+      clauses.push(`${p}link_id IN (SELECT id FROM links WHERE COALESCE(folder_id, '') = '')`);
+    } else {
+      clauses.push(`${p}link_id IN (SELECT id FROM links WHERE folder_id = ${escapeSqlLiteral(filters.folderId)})`);
+    }
+  }
+
+  if (filters.tagId) {
+    if (filters.tagId === '(none)') {
+      clauses.push(`${p}link_id NOT IN (SELECT link_id FROM link_tags)`);
+    } else {
+      clauses.push(`${p}link_id IN (SELECT link_id FROM link_tags WHERE tag_id = ${escapeSqlLiteral(filters.tagId)})`);
+    }
   }
 
   return clauses.join(' AND ');
+}
+
+function buildSalesWhereClause(filters: AnalyticsFilters, range?: TimeRange): string {
+  const clauses: string[] = ['1=1'];
+
+  if (range) {
+    clauses.push(`s.created_at >= ${toSqlTimestamp(range.startMs)}`, `s.created_at < ${toSqlTimestamp(range.endMs)}`);
+  } else if (filters.interval !== 'all') {
+    const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
+      '1h': 3600_000,
+      '24h': 86400_000,
+      '7d': 7 * 86400_000,
+      '30d': 30 * 86400_000,
+      '90d': 90 * 86400_000,
+    };
+    clauses.push(`s.created_at >= ${toSqlTimestamp(Date.now() - msMap[filters.interval])}`);
+  }
+
+  if (filters.slug) {
+    if (filters.slug === '(none)') clauses.push(`COALESCE(s.slug, '') = ''`);
+    else clauses.push(`s.slug = ${escapeSqlLiteral(filters.slug)}`);
+  }
+
+  if (filters.folderId) {
+    if (filters.folderId === '(none)') {
+      clauses.push(`s.link_id IN (SELECT id FROM links WHERE COALESCE(folder_id, '') = '')`);
+    } else {
+      clauses.push(`s.link_id IN (SELECT id FROM links WHERE folder_id = ${escapeSqlLiteral(filters.folderId)})`);
+    }
+  }
+
+  if (filters.tagId) {
+    if (filters.tagId === '(none)') {
+      clauses.push(`s.link_id NOT IN (SELECT link_id FROM link_tags)`);
+    } else {
+      clauses.push(`s.link_id IN (SELECT link_id FROM link_tags WHERE tag_id = ${escapeSqlLiteral(filters.tagId)})`);
+    }
+  }
+
+  const utmMap: Array<[keyof AnalyticsFilters, string]> = [
+    ['utmSource', 'utm_source'],
+    ['utmMedium', 'utm_medium'],
+    ['utmCampaign', 'utm_campaign'],
+  ];
+  for (const [field, col] of utmMap) {
+    const val = filters[field];
+    if (typeof val === 'string' && val.length > 0) {
+      const expr = `COALESCE(NULLIF(e.${col}, ''), l.${col}, '')`;
+      if (val === '(none)') clauses.push(`${expr} = ''`);
+      else clauses.push(`${expr} = ${escapeSqlLiteral(val)}`);
+    }
+  }
+
+  const evMap: Array<[keyof AnalyticsFilters, string]> = [
+    ['url', 'e.url'],
+    ['country', 'e.country'],
+    ['region', 'e.region'],
+    ['city', 'e.city'],
+    ['continent', 'e.continent'],
+    ['device', 'e.device'],
+    ['browser', 'e.browser'],
+    ['os', 'e.os'],
+    ['referer', 'e.referer'],
+    ['colo', 'e.colo'],
+  ];
+  for (const [field, col] of evMap) {
+    const val = filters[field];
+    if (typeof val === 'string' && val.length > 0) {
+      if (val === '(none)') clauses.push(`COALESCE(${col}, '') = ''`);
+      else clauses.push(`${col} = ${escapeSqlLiteral(val)}`);
+    }
+  }
+
+  if (filters.qr === '0' || filters.qr === '1') {
+    clauses.push(`e.qr = ${filters.qr === '1' ? 1 : 0}`);
+  }
+
+  return clauses.join(' AND ');
+}
+
+function buildPrefixedEventsWhereClause(filters: AnalyticsFilters, range?: TimeRange): string {
+  return buildWhereClause(filters, range, 'e.');
 }
 
 function getBucketFormat(interval: IntervalKey): { sqlExpr: string; labelStep: string } {
@@ -273,6 +401,9 @@ class EdgeDuckDbEngine {
   private initError: string | null = null;
   private cachedEvents: AnalyticsEventRecord[] = [];
   private cachedLinks: ShortLinkRecord[] = [];
+  private cachedSales: AnalyticsSaleRecord[] = [];
+  private cachedFolders: FolderRecord[] = [];
+  private cachedTags: TagRecord[] = [];
   private lastQueryMs = 0;
 
   async init(): Promise<void> {
@@ -312,8 +443,25 @@ class EdgeDuckDbEngine {
           );
           CREATE TABLE IF NOT EXISTS links (
             id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
-            folder_id VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
+            folder_id VARCHAR, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
+            promo_code VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
             sales INTEGER, sale_amount_cents DOUBLE, created_at TIMESTAMP
+          );
+          CREATE TABLE IF NOT EXISTS folders (
+            id VARCHAR, name VARCHAR
+          );
+          CREATE TABLE IF NOT EXISTS tags (
+            id VARCHAR, name VARCHAR, color VARCHAR
+          );
+          CREATE TABLE IF NOT EXISTS link_tags (
+            link_id VARCHAR, tag_id VARCHAR
+          );
+          CREATE TABLE IF NOT EXISTS sales (
+            id VARCHAR, event_id VARCHAR, link_id VARCHAR, slug VARCHAR, buyer_key VARCHAR,
+            click_id VARCHAR, invoice_id VARCHAR, payment_processor VARCHAR, shopify_order_id VARCHAR,
+            currency VARCHAR, gross_amount_cents DOUBLE, tax_cents DOUBLE, net_amount_cents DOUBLE,
+            refunded_cents DOUBLE, effective_cents DOUBLE, status VARCHAR, attribution_source VARCHAR,
+            created_at TIMESTAMP, updated_at TIMESTAMP
           );
         `);
 
@@ -345,12 +493,21 @@ class EdgeDuckDbEngine {
     };
   }
 
-  async loadDataset(events: AnalyticsEventRecord[], links: ShortLinkRecord[]): Promise<void> {
+  async loadDataset(
+    events: AnalyticsEventRecord[],
+    links: ShortLinkRecord[],
+    sales: AnalyticsSaleRecord[] = [],
+    folders: FolderRecord[] = [],
+    tags: TagRecord[] = [],
+  ): Promise<void> {
     const run = (this.loadPromise ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
         this.cachedEvents = events;
         this.cachedLinks = links;
+        this.cachedSales = sales;
+        this.cachedFolders = folders;
+        this.cachedTags = tags;
         await this.init();
 
         if (!this.db || !this.conn) return;
@@ -392,12 +549,46 @@ class EdgeDuckDbEngine {
           url: l.url,
           title: l.title ?? '',
           folder_id: l.folderId ?? '',
+          utm_source: l.utmSource ?? '',
+          utm_medium: l.utmMedium ?? '',
+          utm_campaign: l.utmCampaign ?? '',
+          promo_code: l.promoCode ?? '',
           track_conversion: l.trackConversion,
           clicks: l.clicks,
           leads: l.leads,
           sales: l.sales,
           sale_amount_cents: l.saleAmountCents,
           created_at: l.createdAt.replace('Z', ''),
+        }));
+
+        const mappedFolders = folders.map((f) => ({ id: f.id, name: f.name }));
+        const mappedTags = tags.map((t) => ({ id: t.id, name: t.name, color: t.color }));
+        const mappedLinkTags: Array<{ link_id: string; tag_id: string }> = [];
+        for (const l of links) {
+          for (const tid of l.tagIds ?? []) {
+            if (tid) mappedLinkTags.push({ link_id: l.id, tag_id: tid });
+          }
+        }
+        const mappedSales = sales.map((s) => ({
+          id: s.id,
+          event_id: s.eventId,
+          link_id: s.linkId,
+          slug: s.slug,
+          buyer_key: s.buyerKey,
+          click_id: s.clickId,
+          invoice_id: s.invoiceId,
+          payment_processor: s.paymentProcessor,
+          shopify_order_id: s.shopifyOrderId,
+          currency: s.currency,
+          gross_amount_cents: s.grossAmountCents,
+          tax_cents: s.taxCents,
+          net_amount_cents: s.netAmountCents,
+          refunded_cents: s.refundedCents,
+          effective_cents: s.effectiveCents,
+          status: s.status ?? '',
+          attribution_source: s.attributionSource ?? '',
+          created_at: s.createdAt.replace('Z', ''),
+          updated_at: s.updatedAt.replace('Z', ''),
         }));
 
         if (mappedEvents.length > 0) {
@@ -463,6 +654,10 @@ class EdgeDuckDbEngine {
                 CAST(url AS VARCHAR) AS url,
                 CAST(title AS VARCHAR) AS title,
                 CAST(folder_id AS VARCHAR) AS folder_id,
+                CAST(utm_source AS VARCHAR) AS utm_source,
+                CAST(utm_medium AS VARCHAR) AS utm_medium,
+                CAST(utm_campaign AS VARCHAR) AS utm_campaign,
+                CAST(promo_code AS VARCHAR) AS promo_code,
                 CAST(track_conversion AS BOOLEAN) AS track_conversion,
                 CAST(clicks AS INTEGER) AS clicks,
                 CAST(leads AS INTEGER) AS leads,
@@ -478,8 +673,96 @@ class EdgeDuckDbEngine {
           await this.conn.query(`
             CREATE OR REPLACE TABLE links (
               id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
-              folder_id VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
+              folder_id VARCHAR, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
+              promo_code VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
               sales INTEGER, sale_amount_cents DOUBLE, created_at TIMESTAMP
+            )
+          `);
+        }
+
+        if (mappedFolders.length > 0) {
+          await this.db.registerFileText('folders.json', JSON.stringify(mappedFolders));
+          try {
+            await this.conn.query(`
+              CREATE OR REPLACE TABLE folders AS
+              SELECT CAST(id AS VARCHAR) AS id, CAST(name AS VARCHAR) AS name
+              FROM read_json_auto('folders.json')
+            `);
+          } finally {
+            await this.db.dropFile('folders.json').catch(() => {});
+          }
+        } else {
+          await this.conn.query(`CREATE OR REPLACE TABLE folders (id VARCHAR, name VARCHAR)`);
+        }
+
+        if (mappedTags.length > 0) {
+          await this.db.registerFileText('tags.json', JSON.stringify(mappedTags));
+          try {
+            await this.conn.query(`
+              CREATE OR REPLACE TABLE tags AS
+              SELECT CAST(id AS VARCHAR) AS id, CAST(name AS VARCHAR) AS name, CAST(color AS VARCHAR) AS color
+              FROM read_json_auto('tags.json')
+            `);
+          } finally {
+            await this.db.dropFile('tags.json').catch(() => {});
+          }
+        } else {
+          await this.conn.query(`CREATE OR REPLACE TABLE tags (id VARCHAR, name VARCHAR, color VARCHAR)`);
+        }
+
+        if (mappedLinkTags.length > 0) {
+          await this.db.registerFileText('link_tags.json', JSON.stringify(mappedLinkTags));
+          try {
+            await this.conn.query(`
+              CREATE OR REPLACE TABLE link_tags AS
+              SELECT CAST(link_id AS VARCHAR) AS link_id, CAST(tag_id AS VARCHAR) AS tag_id
+              FROM read_json_auto('link_tags.json')
+            `);
+          } finally {
+            await this.db.dropFile('link_tags.json').catch(() => {});
+          }
+        } else {
+          await this.conn.query(`CREATE OR REPLACE TABLE link_tags (link_id VARCHAR, tag_id VARCHAR)`);
+        }
+
+        if (mappedSales.length > 0) {
+          await this.db.registerFileText('sales.json', JSON.stringify(mappedSales));
+          try {
+            await this.conn.query(`
+              CREATE OR REPLACE TABLE sales AS
+              SELECT
+                CAST(id AS VARCHAR) AS id,
+                CAST(event_id AS VARCHAR) AS event_id,
+                CAST(link_id AS VARCHAR) AS link_id,
+                CAST(slug AS VARCHAR) AS slug,
+                CAST(buyer_key AS VARCHAR) AS buyer_key,
+                CAST(click_id AS VARCHAR) AS click_id,
+                CAST(invoice_id AS VARCHAR) AS invoice_id,
+                CAST(payment_processor AS VARCHAR) AS payment_processor,
+                CAST(shopify_order_id AS VARCHAR) AS shopify_order_id,
+                CAST(currency AS VARCHAR) AS currency,
+                CAST(gross_amount_cents AS DOUBLE) AS gross_amount_cents,
+                CAST(tax_cents AS DOUBLE) AS tax_cents,
+                CAST(net_amount_cents AS DOUBLE) AS net_amount_cents,
+                CAST(refunded_cents AS DOUBLE) AS refunded_cents,
+                CAST(effective_cents AS DOUBLE) AS effective_cents,
+                CAST(status AS VARCHAR) AS status,
+                CAST(attribution_source AS VARCHAR) AS attribution_source,
+                CAST(REPLACE(REPLACE(CAST(created_at AS VARCHAR), 'Z', ''), '+00:00', '') AS TIMESTAMP) AS created_at,
+                CAST(REPLACE(REPLACE(CAST(updated_at AS VARCHAR), 'Z', ''), '+00:00', '') AS TIMESTAMP) AS updated_at
+              FROM read_json_auto('sales.json')
+            `);
+          } finally {
+            await this.db.dropFile('sales.json').catch(() => {});
+          }
+        } else {
+          await this.conn.query(`
+            CREATE OR REPLACE TABLE sales (
+              id VARCHAR, event_id VARCHAR, link_id VARCHAR, slug VARCHAR, buyer_key VARCHAR,
+              click_id VARCHAR, invoice_id VARCHAR, payment_processor VARCHAR, shopify_order_id VARCHAR,
+              currency VARCHAR, gross_amount_cents DOUBLE, tax_cents DOUBLE, net_amount_cents DOUBLE,
+              refunded_cents DOUBLE, effective_cents DOUBLE, status VARCHAR, attribution_source VARCHAR,
+              created_at TIMESTAMP, updated_at TIMESTAMP
             )
           `);
         }
@@ -518,6 +801,9 @@ class EdgeDuckDbEngine {
       return actual === expected;
     };
 
+    const linkById = new Map<string, ShortLinkRecord>();
+    for (const l of this.cachedLinks) linkById.set(l.id, l);
+
     return this.cachedEvents.filter((e) => {
       const tsMs = Date.parse(e.timestamp);
       if (cutoffMs && tsMs < cutoffMs) return false;
@@ -537,11 +823,101 @@ class EdgeDuckDbEngine {
       if (!matchesFilter(e.utmCampaign, filters.utmCampaign)) return false;
       if (!matchesFilter(e.colo, filters.colo)) return false;
       if (filters.qr && String(e.qr) !== filters.qr) return false;
+      if (filters.folderId) {
+        const fid = linkById.get(e.linkId)?.folderId ?? '';
+        if (filters.folderId === '(none)' ? Boolean(fid) : fid !== filters.folderId) return false;
+      }
+      if (filters.tagId) {
+        const tids = linkById.get(e.linkId)?.tagIds ?? [];
+        if (filters.tagId === '(none)' ? tids.length > 0 : !tids.includes(filters.tagId)) return false;
+      }
       return true;
     });
   }
 
-  async getOverviewAndSeries(filters: AnalyticsFilters): Promise<{
+  private filterFallbackSales(filters: AnalyticsFilters, range?: TimeRange): AnalyticsSaleRecord[] {
+    let cutoffMs = 0;
+    let endMs = Number.POSITIVE_INFINITY;
+    if (range) {
+      cutoffMs = range.startMs;
+      endMs = range.endMs;
+    } else if (filters.interval !== 'all') {
+      const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
+        '1h': 3600_000,
+        '24h': 86400_000,
+        '7d': 7 * 86400_000,
+        '30d': 30 * 86400_000,
+        '90d': 90 * 86400_000,
+      };
+      cutoffMs = Date.now() - msMap[filters.interval];
+    }
+
+    const linkById = new Map<string, ShortLinkRecord>();
+    for (const l of this.cachedLinks) linkById.set(l.id, l);
+    const evById = new Map<string, AnalyticsEventRecord>();
+    for (const e of this.cachedEvents) evById.set(e.id, e);
+
+    const matchesFilter = (actual: string | undefined, expected: string | undefined): boolean => {
+      if (!expected) return true;
+      if (expected === '(none)') return !actual;
+      return actual === expected;
+    };
+
+    const hasEventOnlyFilter = Boolean(
+      filters.url ||
+        filters.country ||
+        filters.region ||
+        filters.city ||
+        filters.continent ||
+        filters.device ||
+        filters.browser ||
+        filters.os ||
+        filters.referer ||
+        filters.colo ||
+        filters.qr,
+    );
+
+    return this.cachedSales.filter((s) => {
+      const tsMs = Date.parse(s.createdAt);
+      if (cutoffMs && tsMs < cutoffMs) return false;
+      if (tsMs >= endMs) return false;
+      if (!matchesFilter(s.slug, filters.slug)) return false;
+
+      const link = linkById.get(s.linkId);
+      if (filters.folderId) {
+        const fid = link?.folderId ?? '';
+        if (filters.folderId === '(none)' ? Boolean(fid) : fid !== filters.folderId) return false;
+      }
+      if (filters.tagId) {
+        const tids = link?.tagIds ?? [];
+        if (filters.tagId === '(none)' ? tids.length > 0 : !tids.includes(filters.tagId)) return false;
+      }
+
+      const ev = evById.get(s.eventId);
+      if (!matchesFilter(ev?.utmSource || link?.utmSource || '', filters.utmSource)) return false;
+      if (!matchesFilter(ev?.utmMedium || link?.utmMedium || '', filters.utmMedium)) return false;
+      if (!matchesFilter(ev?.utmCampaign || link?.utmCampaign || '', filters.utmCampaign)) return false;
+
+      if (hasEventOnlyFilter) {
+        if (!ev) return false;
+        if (!matchesFilter(ev.url, filters.url)) return false;
+        if (!matchesFilter(ev.country, filters.country)) return false;
+        if (!matchesFilter(ev.region, filters.region)) return false;
+        if (!matchesFilter(ev.city, filters.city)) return false;
+        if (!matchesFilter(ev.continent, filters.continent)) return false;
+        if (!matchesFilter(ev.device, filters.device)) return false;
+        if (!matchesFilter(ev.browser, filters.browser)) return false;
+        if (!matchesFilter(ev.os, filters.os)) return false;
+        if (!matchesFilter(ev.referer, filters.referer)) return false;
+        if (!matchesFilter(ev.colo, filters.colo)) return false;
+        if (filters.qr && String(ev.qr) !== filters.qr) return false;
+      }
+
+      return true;
+    });
+  }
+
+  async getOverviewAndSeries(filters: AnalyticsFilters, range?: TimeRange): Promise<{
     totals: OverviewTotals;
     series: TimeSeriesPoint[];
     sql: string;
@@ -551,7 +927,7 @@ class EdgeDuckDbEngine {
     if (this.loadPromise) await this.loadPromise;
     await this.init();
     const started = performance.now();
-    const where = buildWhereClause(filters);
+    const where = buildWhereClause(filters, range);
     const { sqlExpr } = getBucketFormat(filters.interval);
 
     const totalsSql = `SELECT
@@ -604,7 +980,7 @@ class EdgeDuckDbEngine {
     }
 
     // Fallback JS aggregation
-    const filtered = this.filterFallbackEvents(filters);
+    const filtered = this.filterFallbackEvents(filters, range);
     const totals: OverviewTotals = { clicks: 0, leads: 0, sales: 0, saleAmountCents: 0 };
     const buckets = new Map<string, TimeSeriesPoint>();
 
@@ -809,20 +1185,20 @@ class EdgeDuckDbEngine {
     const rows = await this.queryPlain(`WITH f AS (
       SELECT * FROM events WHERE ${buildWhereClause(filters)} AND event_type IN ('click', 'sale')
     ), qr_clicks AS (
-      SELECT DISTINCT click_id FROM events
-      WHERE event_type = 'click' AND qr = 1 AND COALESCE(click_id, '') <> ''
+      SELECT DISTINCT COALESCE(NULLIF(click_id, ''), id) AS click_key FROM events
+      WHERE event_type = 'click' AND qr = 1
     )
     SELECT
       CASE
         WHEN f.event_type = 'click' THEN CASE WHEN f.qr = 1 THEN 'qr' ELSE 'web' END
-        WHEN q.click_id IS NOT NULL OR f.qr = 1 THEN 'qr'
+        WHEN q.click_key IS NOT NULL OR f.qr = 1 THEN 'qr'
         ELSE 'web'
       END AS bucket,
       CAST(COALESCE(SUM(CASE WHEN f.event_type = 'click' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS clicks,
       CAST(COALESCE(SUM(CASE WHEN f.event_type = 'sale' AND COALESCE(f.sale_status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS orders,
       CAST(COALESCE(SUM(CASE WHEN f.event_type = 'sale' THEN f.sale_amount_cents ELSE 0 END), 0) AS DOUBLE) AS net_cents
     FROM f
-    LEFT JOIN qr_clicks q ON f.event_type = 'sale' AND f.click_id = q.click_id
+    LEFT JOIN qr_clicks q ON f.event_type = 'sale' AND COALESCE(f.click_id, '') <> '' AND f.click_id = q.click_key
     GROUP BY bucket`);
     if (rows) {
       const pick = (bucket: string, key: string): RateRow => {
@@ -837,6 +1213,247 @@ class EdgeDuckDbEngine {
       return [pick('web', 'Link taps'), pick('qr', 'QR code scans')];
     }
     return aggregateQrSplit(this.filterFallbackEvents(filters), this.cachedEvents);
+  }
+
+  /** Phase 2: Roll up clicks, orders, refunds and net sales by folder, tag, or campaign. */
+  async getGroupRollup(groupBy: GroupBy, filters: AnalyticsFilters): Promise<GroupRollupRow[]> {
+    const where = buildPrefixedEventsWhereClause(filters);
+    const aggCols = `
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'click' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS clicks,
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'lead' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS leads,
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'sale' AND COALESCE(e.sale_status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS orders,
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'sale' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS all_orders,
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'sale' AND COALESCE(e.sale_status, '') IN (${REFUND_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS refunded_orders,
+      CAST(COALESCE(SUM(CASE WHEN e.event_type = 'sale' THEN e.sale_amount_cents ELSE 0 END), 0) AS DOUBLE) AS net_cents,
+      CAST(COUNT(DISTINCT COALESCE(NULLIF(e.link_id, ''), e.slug)) AS DOUBLE) AS link_count`;
+
+    const sql =
+      groupBy === 'folder'
+        ? `SELECT
+             COALESCE(NULLIF(l.folder_id, ''), '(none)') AS grp_key,
+             COALESCE(NULLIF(f.name, ''), NULLIF(l.folder_id, ''), 'No folder') AS grp_label,
+             '' AS grp_color,
+             ${aggCols}
+           FROM events e
+           LEFT JOIN links l ON e.link_id = l.id
+           LEFT JOIN folders f ON l.folder_id = f.id
+           WHERE ${where}
+           GROUP BY grp_key, grp_label
+           ORDER BY net_cents DESC, clicks DESC, grp_label ASC`
+        : groupBy === 'tag'
+          ? `SELECT
+               COALESCE(NULLIF(lt.tag_id, ''), '(none)') AS grp_key,
+               COALESCE(NULLIF(t.name, ''), NULLIF(lt.tag_id, ''), 'Untagged') AS grp_label,
+               COALESCE(t.color, '') AS grp_color,
+               ${aggCols}
+             FROM events e
+             LEFT JOIN link_tags lt ON e.link_id = lt.link_id
+             LEFT JOIN tags t ON lt.tag_id = t.id
+             WHERE ${where}
+             GROUP BY grp_key, grp_label, grp_color
+             ORDER BY net_cents DESC, clicks DESC, grp_label ASC`
+          : `SELECT
+               COALESCE(NULLIF(TRIM(COALESCE(NULLIF(e.utm_campaign, ''), l.utm_campaign, '')), ''), '(none)') AS grp_key,
+               COALESCE(NULLIF(TRIM(COALESCE(NULLIF(e.utm_campaign, ''), l.utm_campaign, '')), ''), 'No campaign') AS grp_label,
+               '' AS grp_color,
+               ${aggCols}
+             FROM events e
+             LEFT JOIN links l ON e.link_id = l.id
+             WHERE ${where}
+             GROUP BY grp_key, grp_label
+             ORDER BY net_cents DESC, clicks DESC, grp_label ASC`;
+
+    const rows = await this.queryPlain(sql);
+    if (rows) {
+      return rows.map((r) => ({
+        key: String(r.grp_key ?? '(none)'),
+        label: String(r.grp_label ?? 'None'),
+        color: r.grp_color ? String(r.grp_color) : undefined,
+        linkCount: Number(r.link_count) || 0,
+        ...rowToTotals(r),
+      }));
+    }
+    return aggregateGroupRollup(
+      groupBy,
+      this.filterFallbackEvents(filters),
+      this.cachedLinks,
+      this.cachedFolders,
+      this.cachedTags,
+    );
+  }
+
+  /** Phase 2: Gross -> Tax -> Refunds & Disputes -> Net kept waterfall from sales_records. */
+  async getMoneyWaterfall(filters: AnalyticsFilters): Promise<MoneyWaterfall> {
+    const where = buildSalesWhereClause(filters);
+    const rows = await this.queryPlain(`SELECT
+      CAST(COALESCE(SUM(GREATEST(s.gross_amount_cents, s.net_amount_cents + s.tax_cents)), 0) AS DOUBLE) AS gross_cents,
+      CAST(COALESCE(SUM(s.tax_cents), 0) AS DOUBLE) AS tax_cents,
+      CAST(COALESCE(SUM(s.refunded_cents), 0) AS DOUBLE) AS refunded_cents,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.status, '') IN ('disputed', 'dispute_lost') THEN GREATEST(0, s.net_amount_cents - s.refunded_cents) ELSE 0 END), 0) AS DOUBLE) AS disputed_cents,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.status, '') NOT IN (${LOST_SQL}) THEN s.effective_cents ELSE 0 END), 0) AS DOUBLE) AS net_kept_cents,
+      CAST(COUNT(*) AS DOUBLE) AS order_count,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS active_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.status, '') IN ('refunded', 'partial_refund') THEN 1 ELSE 0 END), 0) AS DOUBLE) AS refunded_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.status, '') IN ('disputed', 'dispute_lost') THEN 1 ELSE 0 END), 0) AS DOUBLE) AS disputed_orders
+    FROM sales s
+    LEFT JOIN events e ON s.event_id = e.id
+    LEFT JOIN links l ON s.link_id = l.id
+    WHERE ${where}`);
+
+    if (rows) {
+      const r = rows[0];
+      if (!r) return EMPTY_WATERFALL;
+      return {
+        grossCents: Number(r.gross_cents) || 0,
+        taxCents: Number(r.tax_cents) || 0,
+        refundedCents: Number(r.refunded_cents) || 0,
+        disputedCents: Number(r.disputed_cents) || 0,
+        netKeptCents: Number(r.net_kept_cents) || 0,
+        orderCount: Number(r.order_count) || 0,
+        activeOrders: Number(r.active_orders) || 0,
+        refundedOrders: Number(r.refunded_orders) || 0,
+        disputedOrders: Number(r.disputed_orders) || 0,
+      };
+    }
+    return aggregateMoneyWaterfall(this.filterFallbackSales(filters));
+  }
+
+  /** Phase 2: Attribution recovery split (link click vs discount code vs returning buyer). */
+  async getAttributionRecovery(filters: AnalyticsFilters): Promise<RecoverySummary> {
+    const where = buildSalesWhereClause(filters);
+    const rows = await this.queryPlain(`SELECT
+      CASE
+        WHEN LOWER(COALESCE(s.attribution_source, '')) LIKE '%promo%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%discount%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%coupon%' THEN 'promo_code'
+        WHEN LOWER(COALESCE(s.attribution_source, '')) LIKE '%customer%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%lead%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%sub%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%repeat%'
+          OR LOWER(COALESCE(s.attribution_source, '')) LIKE '%renewal%' THEN 'returning_buyer'
+        ELSE 'link_click'
+      END AS bucket,
+      CAST(COUNT(*) AS DOUBLE) AS orders,
+      CAST(COALESCE(SUM(s.effective_cents), 0) AS DOUBLE) AS net_cents
+    FROM sales s
+    LEFT JOIN events e ON s.event_id = e.id
+    LEFT JOIN links l ON s.link_id = l.id
+    WHERE ${where} AND COALESCE(s.status, '') NOT IN (${LOST_SQL})
+    GROUP BY bucket`);
+
+    if (rows) {
+      const map = new Map<RecoveryBucket, { orders: number; netCents: number }>();
+      let totalOrders = 0;
+      let totalNetCents = 0;
+      for (const r of rows) {
+        const b = String(r.bucket ?? 'link_click') as RecoveryBucket;
+        const orders = Number(r.orders) || 0;
+        const netCents = Number(r.net_cents) || 0;
+        map.set(b, { orders, netCents });
+        totalOrders += orders;
+        totalNetCents += netCents;
+      }
+      if (totalOrders === 0) return EMPTY_RECOVERY;
+      const share = (net: number) => (totalNetCents > 0 ? Math.round((net / totalNetCents) * 100) : 0);
+      const order: RecoveryBucket[] = ['link_click', 'promo_code', 'returning_buyer'];
+      const recRows = order.map((bucket) => {
+        const entry = map.get(bucket) ?? { orders: 0, netCents: 0 };
+        return {
+          bucket,
+          label: RECOVERY_LABELS[bucket],
+          orders: entry.orders,
+          netCents: entry.netCents,
+          sharePct: share(entry.netCents),
+        };
+      });
+      const promo = map.get('promo_code') ?? { orders: 0, netCents: 0 };
+      const ret = map.get('returning_buyer') ?? { orders: 0, netCents: 0 };
+      const recoveredOrders = promo.orders + ret.orders;
+      const recoveredNetCents = promo.netCents + ret.netCents;
+      return {
+        rows: recRows,
+        totalOrders,
+        totalNetCents,
+        recoveredOrders,
+        recoveredNetCents,
+        recoveredSharePct: share(recoveredNetCents),
+      };
+    }
+    return aggregateRecovery(this.filterFallbackSales(filters));
+  }
+
+  /** Phase 2: Time-to-purchase histogram joining active sales to their matching click. */
+  async getTimeToPurchase(filters: AnalyticsFilters): Promise<TimeToPurchaseResult> {
+    const where = buildSalesWhereClause(filters);
+    const rows = await this.queryPlain(`WITH clicks AS (
+      SELECT COALESCE(NULLIF(click_id, ''), id) AS click_key, ts
+      FROM events
+      WHERE event_type = 'click'
+    ), matched AS (
+      SELECT
+        s.id AS sale_id,
+        MAX(c.ts) AS click_ts,
+        s.created_at AS sale_ts
+      FROM sales s
+      LEFT JOIN events e ON s.event_id = e.id
+      LEFT JOIN links l ON s.link_id = l.id
+      LEFT JOIN clicks c ON COALESCE(s.click_id, '') <> '' AND s.click_id = c.click_key AND c.ts <= s.created_at
+      WHERE ${where} AND COALESCE(s.status, '') NOT IN (${LOST_SQL})
+      GROUP BY s.id, s.created_at
+    )
+    SELECT
+      CASE WHEN click_ts IS NOT NULL THEN GREATEST(0, epoch(sale_ts) - epoch(click_ts)) ELSE NULL END AS lag_sec
+    FROM matched`);
+
+    if (rows) {
+      if (rows.length === 0) return EMPTY_LAG;
+      const lags: number[] = [];
+      let unmatched = 0;
+      for (const r of rows) {
+        if (r.lag_sec === null || r.lag_sec === undefined || Number.isNaN(Number(r.lag_sec))) {
+          unmatched += 1;
+        } else {
+          lags.push(Number(r.lag_sec));
+        }
+      }
+      return summarizeLagSeconds(lags, unmatched);
+    }
+    return aggregateTimeToPurchase(this.filterFallbackSales(filters), this.cachedEvents);
+  }
+
+  /** Phase 2: Day × 4-hour local-time buying heatmap for active kept orders. */
+  async getBuyingHeatmap(filters: AnalyticsFilters, tzOffsetMinutes: number): Promise<HeatmapResult> {
+    const where = buildSalesWhereClause(filters);
+    const offsetSec = Math.round(tzOffsetMinutes) * 60;
+    const rows = await this.queryPlain(`WITH shifted AS (
+      SELECT
+        CAST(FLOOR(epoch(s.created_at) + (${offsetSec})) AS BIGINT) AS ts_sec,
+        s.effective_cents
+      FROM sales s
+      LEFT JOIN events e ON s.event_id = e.id
+      LEFT JOIN links l ON s.link_id = l.id
+      WHERE ${where} AND COALESCE(s.status, '') NOT IN (${LOST_SQL})
+    )
+    SELECT
+      CAST(((FLOOR(ts_sec / 86400.0) + 3) % 7 + 7) % 7 AS INTEGER) AS day_idx,
+      CAST(FLOOR((((ts_sec % 86400) + 86400) % 86400) / 14400.0) AS INTEGER) AS slot_idx,
+      CAST(COUNT(*) AS DOUBLE) AS orders,
+      CAST(COALESCE(SUM(effective_cents), 0) AS DOUBLE) AS net_cents
+    FROM shifted
+    GROUP BY day_idx, slot_idx`);
+
+    if (rows) {
+      if (rows.length === 0) return EMPTY_HEATMAP;
+      return buildHeatmapFromBuckets(
+        rows.map((r) => ({
+          dayIdx: Number(r.day_idx) || 0,
+          slotIdx: Number(r.slot_idx) || 0,
+          orders: Number(r.orders) || 0,
+          netCents: Number(r.net_cents) || 0,
+        })),
+      );
+    }
+    return aggregateBuyingHeatmap(this.filterFallbackSales(filters), tzOffsetMinutes);
   }
 
   async runRawSql(sql: string): Promise<SqlQueryResult> {

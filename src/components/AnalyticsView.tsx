@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, Plus, X } from 'lucide-react';
 import {
-  fetchConversionsLedger,
   updateLink,
   type AnalyticsEventRecord,
-  type SaleLedgerRecord,
+  type AnalyticsSaleRecord,
+  type FolderRecord,
   type ShortLinkRecord,
+  type TagRecord,
 } from '../api.js';
 import {
   buildKpis,
@@ -25,6 +26,19 @@ import {
   type RateRow,
 } from '../analytics/insights.js';
 import {
+  alignComparisonSeries,
+  EMPTY_HEATMAP,
+  EMPTY_LAG,
+  EMPTY_RECOVERY,
+  EMPTY_WATERFALL,
+  type GroupBy,
+  type GroupRollupRow,
+  type HeatmapResult,
+  type MoneyWaterfall,
+  type RecoverySummary,
+  type TimeToPurchaseResult,
+} from '../analytics/phase2.js';
+import {
   duckDbEngine,
   type AnalyticsFilters,
   type BreakdownDimension,
@@ -34,9 +48,13 @@ import {
   type OverviewTotals,
   type TimeSeriesPoint,
 } from '../duckdb/engine.js';
+import { CampaignsTab } from './CampaignsTab.js';
 import { EventsView } from './EventsView.js';
+import { FunnelTimingTab } from './FunnelTimingTab.js';
 import { LinkDeepDive } from './LinkDeepDive.js';
 import { LinksLedger } from './LinksLedger.js';
+import { RecoveryTab } from './RecoveryTab.js';
+import { TrendChart } from './TrendChart.js';
 
 interface AnalyticsViewProps {
   userName?: string;
@@ -47,6 +65,9 @@ interface AnalyticsViewProps {
   onChangeSubView: (view: 'overview' | 'activity') => void;
   events: AnalyticsEventRecord[];
   links: ShortLinkRecord[];
+  sales: AnalyticsSaleRecord[];
+  folders: FolderRecord[];
+  tags: TagRecord[];
   hasActiveDomain?: boolean;
   loading: boolean;
   showWalkthroughBanner?: boolean;
@@ -58,6 +79,9 @@ interface AnalyticsViewProps {
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }
+
+type Level1Tab = 'links' | 'campaigns' | 'funnel' | 'recovery';
+type RateTab = 'device' | 'os' | 'browser';
 
 const COUNTRY_NAMES: Record<string, string> = {
   US: 'United States',
@@ -79,15 +103,15 @@ const FILTER_LABELS: Record<string, string> = {
   referer: 'Source',
   device: 'Device',
   browser: 'Browser',
-  os: 'Phone/computer system',
+  os: 'System',
   slug: 'Link',
-  qr: 'QR',
+  qr: 'Traffic',
   utmSource: 'Campaign source',
   utmMedium: 'Campaign medium',
   utmCampaign: 'Campaign',
+  folderId: 'Folder',
+  tagId: 'Tag',
 };
-
-type RateTab = 'device' | 'os' | 'browser';
 
 const RATE_TAB_LABELS: Record<RateTab, string> = {
   device: 'Devices',
@@ -95,34 +119,14 @@ const RATE_TAB_LABELS: Record<RateTab, string> = {
   browser: 'Browsers',
 };
 
+const LEVEL1_TABS: ReadonlyArray<{ key: Level1Tab; label: string }> = [
+  { key: 'links', label: 'Links' },
+  { key: 'campaigns', label: 'Campaigns & Folders' },
+  { key: 'funnel', label: 'Funnel & Timing' },
+  { key: 'recovery', label: 'Money & Recovery' },
+];
+
 const MIN_RATE_CLICKS = 5;
-
-function niceCeiling(rawMax: number): number {
-  if (rawMax <= 4) return 4;
-  const roughStep = rawMax / 4;
-  const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
-  const norm = roughStep / mag;
-  const niceStep = norm <= 1 ? 1 * mag : norm <= 2 ? 2 * mag : norm <= 5 ? 5 * mag : 10 * mag;
-  return Math.max(4, Math.ceil(rawMax / niceStep) * niceStep);
-}
-
-function formatChartDate(bucket: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(bucket)) {
-    const [, m, d] = bucket.split('-').map(Number);
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return `${months[(m ?? 1) - 1] ?? m} ${d}`;
-  }
-  if (bucket.endsWith(':00') && bucket.length >= 16) return bucket.slice(11, 16);
-  return bucket;
-}
-
-function formatAxisVal(metric: MetricTab, val: number): string {
-  if (metric === 'sales') {
-    const dollars = Math.round(val / 100);
-    return dollars >= 1000 ? `$${(dollars / 1000).toFixed(dollars % 1000 === 0 ? 0 : 1)}k` : `$${dollars}`;
-  }
-  return val >= 1000 ? `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k` : String(Math.round(val));
-}
 
 function triggerDownload(filename: string, content: BlobPart, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -143,8 +147,11 @@ export function AnalyticsView({
   onChangeSubView,
   events,
   links,
+  sales,
+  folders,
+  tags,
   hasActiveDomain = false,
-  loading,
+  loading: _loading,
   showWalkthroughBanner,
   walkthroughCompleted,
   onOpenWalkthrough,
@@ -154,18 +161,29 @@ export function AnalyticsView({
   onReload,
   onToast,
 }: AnalyticsViewProps) {
+  void _loading;
   const [metric, setMetric] = useState<MetricTab>('sales');
+  const [compareEnabled, setCompareEnabled] = useState(true);
   const [totals, setTotals] = useState<OverviewTotals>({ clicks: 0, leads: 0, sales: 0, saleAmountCents: 0 });
   const [series, setSeries] = useState<TimeSeriesPoint[]>([]);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [priorSeries, setPriorSeries] = useState<TimeSeriesPoint[]>([]);
+  const [seriesNowMs, setSeriesNowMs] = useState<number>(() => Date.now());
+
+  const [level1Tab, setLevel1Tab] = useState<Level1Tab>('links');
+  const [groupBy, setGroupBy] = useState<GroupBy>('folder');
+  const [groupRows, setGroupRows] = useState<GroupRollupRow[]>([]);
+  const [groupLoading, setGroupLoading] = useState(false);
+
+  const [waterfall, setWaterfall] = useState<MoneyWaterfall>(EMPTY_WATERFALL);
+  const [recovery, setRecovery] = useState<RecoverySummary>(EMPTY_RECOVERY);
+  const [lag, setLag] = useState<TimeToPurchaseResult>(EMPTY_LAG);
+  const [heatmap, setHeatmap] = useState<HeatmapResult>(EMPTY_HEATMAP);
 
   const [geoTab, setGeoTab] = useState<BreakdownDimension>('country');
   const [sourceTab, setSourceTab] = useState<BreakdownDimension>('referer');
   const [geoRows, setGeoRows] = useState<BreakdownRow[]>([]);
   const [sourceRows, setSourceRows] = useState<BreakdownRow[]>([]);
-  const [salesLedger, setSalesLedger] = useState<SaleLedgerRecord[]>([]);
 
-  // Phase 1: period comparison, link ledger, buy rates, insights, deep-dive.
   const [periodTotals, setPeriodTotals] = useState<PeriodTotals>(EMPTY_TOTALS);
   const [priorTotals, setPriorTotals] = useState<PeriodTotals | null>(null);
   const [linkPerf, setLinkPerf] = useState<LinkPerfRow[]>([]);
@@ -186,38 +204,75 @@ export function AnalyticsView({
     return map;
   }, [links]);
 
+  const folderNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of folders) map.set(f.id, f.name);
+    return map;
+  }, [folders]);
+
+  const tagNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tags) map.set(t.id, t.name);
+    return map;
+  }, [tags]);
+
   const loadAnalytics = useCallback(async () => {
     const saleUnit = metric === 'sales' ? 'saleAmount' : 'sales';
-    const [overview, geo, sources] = await Promise.all([
+    const nowMs = Date.now();
+    const priorRange = getPriorRange(filters.interval, nowMs);
+    const [overview, priorOverview, geo, sources] = await Promise.all([
       duckDbEngine.getOverviewAndSeries(filters),
+      priorRange && filters.interval !== '1h'
+        ? duckDbEngine.getOverviewAndSeries(filters, priorRange)
+        : Promise.resolve(null),
       duckDbEngine.getDimensionBreakdown(geoTab, metric, saleUnit, filters, 8),
       duckDbEngine.getDimensionBreakdown(sourceTab, metric, saleUnit, filters, 8),
     ]);
     setTotals(overview.totals);
     setSeries(overview.series);
+    setPriorSeries(priorOverview?.series ?? []);
+    setSeriesNowMs(nowMs);
     setGeoRows(geo.rows);
     setSourceRows(sources.rows);
   }, [filters, geoTab, sourceTab, metric]);
 
   const loadPerformance = useCallback(async () => {
     const priorRange = getPriorRange(filters.interval);
-    const [cur, prior, perf, devices, qr] = await Promise.all([
+    const tzOffsetMin = -new Date().getTimezoneOffset();
+    const [cur, prior, perf, devices, qr, wf, rec, lagRes, hm] = await Promise.all([
       duckDbEngine.getPeriodTotals(filters),
       priorRange ? duckDbEngine.getPeriodTotals(filters, priorRange) : Promise.resolve(null),
       duckDbEngine.getLinkPerformance(filters),
       duckDbEngine.getBuyRates('device', filters, 6),
       duckDbEngine.getQrSplit(filters),
+      duckDbEngine.getMoneyWaterfall(filters),
+      duckDbEngine.getAttributionRecovery(filters),
+      duckDbEngine.getTimeToPurchase(filters),
+      duckDbEngine.getBuyingHeatmap(filters, tzOffsetMin),
     ]);
     setPeriodTotals(cur);
     setPriorTotals(prior);
     setLinkPerf(perf);
     setDeviceRates(devices);
     setQrRows(qr);
+    setWaterfall(wf);
+    setRecovery(rec);
+    setLag(lagRes);
+    setHeatmap(hm);
   }, [filters]);
 
   const loadRates = useCallback(async () => {
     setRateRows(await duckDbEngine.getBuyRates(rateTab, filters, 6));
   }, [filters, rateTab]);
+
+  const loadGroups = useCallback(async () => {
+    setGroupLoading(true);
+    try {
+      setGroupRows(await duckDbEngine.getGroupRollup(groupBy, filters));
+    } finally {
+      setGroupLoading(false);
+    }
+  }, [filters, groupBy]);
 
   useEffect(() => {
     void loadAnalytics();
@@ -232,10 +287,13 @@ export function AnalyticsView({
   }, [loadRates, datasetVersion]);
 
   useEffect(() => {
-    fetchConversionsLedger()
-      .then((res) => setSalesLedger(res.sales ?? []))
-      .catch(() => {});
-  }, [datasetVersion]);
+    void loadGroups().catch(() => {});
+  }, [loadGroups, datasetVersion]);
+
+  const aligned = useMemo(
+    () => alignComparisonSeries(filters.interval, series, priorSeries, seriesNowMs),
+    [filters.interval, series, priorSeries, seriesNowMs],
+  );
 
   const overallPerClick = perClickCents(periodTotals);
   const kpis = useMemo(() => buildKpis(periodTotals, priorTotals), [periodTotals, priorTotals]);
@@ -252,6 +310,26 @@ export function AnalyticsView({
     } else {
       onChangeFilters({ ...filters, device: insight.action.value });
     }
+  }
+
+  function handleSelectGroup(g: GroupBy, key: string) {
+    if (g === 'folder') {
+      onChangeFilters({ ...filters, folderId: key });
+    } else if (g === 'tag') {
+      onChangeFilters({ ...filters, tagId: key });
+    } else {
+      onChangeFilters({ ...filters, utmCampaign: key });
+    }
+    setLevel1Tab('links');
+  }
+
+  function formatFilterValue(dim: keyof AnalyticsFilters, val: string): string {
+    if (dim === 'folderId') return val === '(none)' ? 'No folder' : folderNameMap.get(val) ?? val;
+    if (dim === 'tagId') return val === '(none)' ? 'Untagged' : tagNameMap.get(val) ?? val;
+    if (dim === 'utmCampaign') return val === '(none)' ? 'No campaign' : val;
+    if (dim === 'qr') return val === '1' ? 'QR code scans' : 'Link taps';
+    if (dim === 'country') return val === '(none)' ? 'Unknown' : COUNTRY_NAMES[val] ?? val;
+    return val === '(none)' ? 'Unknown' : val;
   }
 
   const activeFilterEntries = Object.entries(filters).filter(
@@ -290,39 +368,6 @@ export function AnalyticsView({
     }
   }
 
-  // Build SVG area path cleanly
-  const chartW = 560;
-  const chartH = 148;
-  const padTop = 20;
-  const padBottom = 22;
-  const usableH = chartH - padTop - padBottom;
-
-  const seriesValues = series.map((pt) =>
-    metric === 'sales' ? pt.saleAmountCents : metric === 'clicks' ? pt.clicks : pt.leads,
-  );
-  const rawMax = Math.max(...seriesValues, 1);
-  const ceil = niceCeiling(rawMax);
-  const stepX = series.length > 1 ? chartW / (series.length - 1) : chartW;
-
-  const coords = seriesValues.map((v, idx) => ({
-    x: idx * stepX,
-    y: padTop + usableH - (v / ceil) * usableH,
-    v,
-    bucket: series[idx]?.bucket ?? '',
-  }));
-
-  const linePath =
-    coords.length > 1
-      ? coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ')
-      : `M 0 ${padTop + usableH} L ${chartW} ${padTop + usableH}`;
-  const areaPath =
-    coords.length > 1
-      ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(1)} ${(padTop + usableH).toFixed(1)} L 0 ${(padTop + usableH).toFixed(1)} Z`
-      : '';
-  const lastCoord = coords[coords.length - 1];
-  const midCoord = coords[Math.floor(coords.length / 2)];
-  const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
-
   const firstName = userName.split(' ')[0] || '';
   const greeting = firstName && firstName.toLowerCase() !== 'hello' ? `Good morning, ${firstName}` : 'Good morning';
 
@@ -354,12 +399,19 @@ export function AnalyticsView({
         />
       );
       if (dim === 'qr') {
+        const filterVal = row.key === 'QR code scans' ? '1' : '0';
+        const active = filters.qr === filterVal;
         return (
-          <div key={row.key} className="bar-row bar-row-static">
-            {fill(false)}
+          <button
+            key={row.key}
+            type="button"
+            className={`bar-row ${active ? 'active' : ''}`}
+            onClick={() => toggleDimensionFilter('qr', filterVal)}
+          >
+            {fill(active)}
             <span className="bar-row-content truncate">{label}</span>
             {value}
-          </div>
+          </button>
         );
       }
       const active = filters[dim] === row.key;
@@ -446,9 +498,7 @@ export function AnalyticsView({
             <div id="setup-walkthrough-banner" className="brief-banner">
               <div style={{ minWidth: 0 }}>
                 <strong style={{ fontSize: 13.5, display: 'block' }}>
-                  {walkthroughCompleted
-                    ? 'Sales tracking is ready'
-                    : 'Get started in 2 minutes'}
+                  {walkthroughCompleted ? 'Sales tracking is ready' : 'Get started in 2 minutes'}
                 </strong>
                 <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
                   3 easy steps: make a short link &rarr; connect Shopify or Stripe &rarr; watch sales roll in.
@@ -478,7 +528,7 @@ export function AnalyticsView({
           )}
 
           {activeFilterEntries.length > 0 && (
-            <div className="filter-chip-row">
+            <div className="filter-chip-row" id="active-filter-chips">
               {activeFilterEntries.map(([dim, val]) => (
                 <button
                   key={dim}
@@ -487,7 +537,7 @@ export function AnalyticsView({
                   onClick={() => onChangeFilters({ ...filters, [dim]: undefined })}
                 >
                   <span>
-                    {FILTER_LABELS[dim] || dim}: {val}
+                    {FILTER_LABELS[dim] || dim}: {formatFilterValue(dim, val)}
                   </span>
                   <X size={13} />
                 </button>
@@ -551,7 +601,11 @@ export function AnalyticsView({
 
           {/* Level 0: plain-English insight alerts */}
           {insights.length > 0 && (
-            <section className={`insight-row ${insightsExpanded ? 'expanded' : ''}`} id="analytics-insights" aria-label="What needs attention">
+            <section
+              className={`insight-row ${insightsExpanded ? 'expanded' : ''}`}
+              id="analytics-insights"
+              aria-label="What needs attention"
+            >
               {insights.map((ins) => (
                 <button
                   key={ins.kind}
@@ -573,320 +627,230 @@ export function AnalyticsView({
             </section>
           )}
 
-          {/* Trend chart */}
-          <section className="surface-card" style={{ marginBottom: 18 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <div className="metric-tabs" style={{ marginBottom: 0, borderBottom: 'none' }}>
-                <button
-                  type="button"
-                  className={`metric-tab ${metric === 'sales' ? 'active' : ''}`}
-                  onClick={() => setMetric('sales')}
-                >
-                  Sales ($)
-                </button>
-                <button
-                  type="button"
-                  className={`metric-tab ${metric === 'clicks' ? 'active' : ''}`}
-                  onClick={() => setMetric('clicks')}
-                >
-                  Clicks ({totals.clicks.toLocaleString()})
-                </button>
-                <button
-                  type="button"
-                  className={`metric-tab ${metric === 'leads' ? 'active' : ''}`}
-                  onClick={() => setMetric('leads')}
-                >
-                  Signups ({totals.leads.toLocaleString()})
-                </button>
-              </div>
-            </div>
-
-            <div
-              className="chart-wrap"
-              style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}
-              onMouseLeave={() => setHoverIdx(null)}
-            >
-              {hovered && (
-                <div className="chart-tooltip mono">
-                  <span style={{ color: 'var(--ink-muted)' }}>{formatChartDate(hovered.bucket)}</span>
-                  <strong>
-                    {metric === 'sales' ? formatCurrency(hovered.v) : hovered.v.toLocaleString()}
-                  </strong>
-                </div>
-              )}
-              <svg
-                viewBox={`0 0 ${chartW} ${chartH}`}
-                style={{ width: '100%', height: 152, display: 'block', overflow: 'visible' }}
-                aria-label="Sales trend chart"
-                onMouseMove={(e) => {
-                  if (coords.length === 0) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                  const idx = Math.round(relX * (coords.length - 1));
-                  setHoverIdx(idx);
-                }}
-              >
-                <defs>
-                  <linearGradient id="editorialEmeraldWash" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#0F5132" stopOpacity="0.14" />
-                    <stop offset="100%" stopColor="#0F5132" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <line x1="0" y1={padTop} x2={chartW} y2={padTop} stroke="#E6E4DD" strokeDasharray="3 3" />
-                <line
-                  x1="0"
-                  y1={padTop + usableH / 2}
-                  x2={chartW}
-                  y2={padTop + usableH / 2}
-                  stroke="#E6E4DD"
-                  strokeDasharray="3 3"
-                />
-                <line
-                  x1="0"
-                  y1={padTop + usableH}
-                  x2={chartW}
-                  y2={padTop + usableH}
-                  stroke="#E6E4DD"
-                />
-                {areaPath && <path d={areaPath} fill="url(#editorialEmeraldWash)" />}
-                <path d={linePath} fill="none" stroke="#0F5132" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-                {lastCoord && (
-                  <>
-                    <circle cx={lastCoord.x} cy={lastCoord.y} r="6.5" fill="#0F5132" fillOpacity="0.14" />
-                    <circle cx={lastCoord.x} cy={lastCoord.y} r="3.2" fill="#0F5132" stroke="#FFFFFF" strokeWidth="1.5" />
-                  </>
-                )}
-                {hovered && (
-                  <>
-                    <line
-                      x1={hovered.x}
-                      y1={padTop}
-                      x2={hovered.x}
-                      y2={padTop + usableH}
-                      stroke="#D4D1C7"
-                      strokeWidth="1"
-                    />
-                    <circle cx={hovered.x} cy={hovered.y} r="4" fill="#141413" stroke="#FFFFFF" strokeWidth="1.5" />
-                  </>
-                )}
-                <text x="0" y={padTop - 6} fill="#8A877E" fontSize="10.5" fontFamily="JetBrains Mono, monospace">
-                  {formatAxisVal(metric, ceil)}
-                </text>
-                <text x="0" y={padTop + usableH / 2 - 5} fill="#8A877E" fontSize="10.5" fontFamily="JetBrains Mono, monospace">
-                  {formatAxisVal(metric, ceil / 2)}
-                </text>
-                {coords[0] && (
-                  <text x="0" y={chartH - 3} fill="#8A877E" fontSize="10.5" fontFamily="JetBrains Mono, monospace">
-                    {formatChartDate(coords[0].bucket)}
-                  </text>
-                )}
-                {midCoord && coords.length > 2 && (
-                  <text
-                    x={midCoord.x}
-                    y={chartH - 3}
-                    textAnchor="middle"
-                    fill="#8A877E"
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {formatChartDate(midCoord.bucket)}
-                  </text>
-                )}
-                {lastCoord && coords.length > 1 && (
-                  <text
-                    x={chartW}
-                    y={chartH - 3}
-                    textAnchor="end"
-                    fill="#8A877E"
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {formatChartDate(lastCoord.bucket)}
-                  </text>
-                )}
-              </svg>
-            </div>
-          </section>
-
-          {/* Level 1: sortable link ledger (opens Level 2 deep-dive) */}
-          <LinksLedger
-            rows={linkPerf}
-            linkMap={linkMap}
-            overallPerClickCents={overallPerClick}
-            preset={ledgerPreset}
-            onChangePreset={setLedgerPreset}
-            sort={ledgerSort}
-            direction={ledgerDir}
-            onChangeSort={(s, d) => {
-              setLedgerSort(s);
-              setLedgerDir(d);
-            }}
-            search={ledgerSearch}
-            onChangeSearch={setLedgerSearch}
-            selectedSlug={deepDiveSlug}
-            onOpen={setDeepDiveSlug}
-            onCreateLink={onCreateLink}
-            onOpenWalkthrough={onOpenWalkthrough}
+          {/* Trend chart with prior-period comparison overlay + mobile touch scrub */}
+          <TrendChart
+            metric={metric}
+            onChangeMetric={setMetric}
+            totals={totals}
+            alignedSeries={aligned.points}
+            hasPriorData={aligned.hasPriorData}
+            compareEnabled={compareEnabled}
+            onToggleCompare={() => setCompareEnabled((v) => !v)}
+            compareLabel={compareLabel}
+            interval={filters.interval}
           />
 
-          {/* Who buys: buy rate by device/system/browser + QR vs. link taps */}
-          <div className="breakdown-grid">
-            <div className="ledger-card" id="buy-rate-card">
-              <div className="breakdown-tabs">
-                <div style={{ display: 'flex', gap: 14 }}>
-                  {(Object.keys(RATE_TAB_LABELS) as RateTab[]).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      className={`metric-tab ${rateTab === tab ? 'active' : ''}`}
-                      style={{ padding: '4px 0' }}
-                      onClick={() => setRateTab(tab)}
-                    >
-                      {RATE_TAB_LABELS[tab]}
-                    </button>
-                  ))}
-                </div>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                  BUY RATE
-                </span>
-              </div>
-              {renderRateRows(rateRows, rateTab, 'No clicks yet in this date range.')}
-            </div>
-
-            <div className="ledger-card" id="qr-split-card">
-              <div className="breakdown-tabs">
-                <strong style={{ fontSize: 13 }}>QR code scans vs. link taps</strong>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                  BUY RATE
-                </span>
-              </div>
-              {renderRateRows(
-                qrRows,
-                'qr',
-                'No clicks yet in this date range.',
-              )}
-              {(qrRows.find((r) => r.key === 'QR code scans')?.clicks ?? 0) === 0 && qrRows.some((r) => r.clicks > 0) && (
-                <p style={{ margin: 0, padding: '4px 16px 14px', fontSize: 12, color: 'var(--ink-muted)' }}>
-                  No QR scans yet. Print a QR code for packaging, flyers, or events to compare it here.
-                </p>
-              )}
-            </div>
+          {/* Level 1 switchable tabs */}
+          <div className="level1-tabs" role="tablist" aria-label="Breakdown views">
+            {LEVEL1_TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                id={`l1-tab-${t.key}`}
+                aria-selected={level1Tab === t.key}
+                className={`level1-tab ${level1Tab === t.key ? 'active' : ''}`}
+                onClick={() => setLevel1Tab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
 
-          {/* Interactive Cross-Filtering Breakdowns */}
-          <div className="breakdown-grid">
-            <div className="ledger-card">
-              <div className="breakdown-tabs">
-                <div style={{ display: 'flex', gap: 14 }}>
-                  <button
-                    type="button"
-                    className={`metric-tab ${geoTab === 'country' ? 'active' : ''}`}
-                    style={{ padding: '4px 0' }}
-                    onClick={() => setGeoTab('country')}
-                  >
-                    Countries
-                  </button>
-                  <button
-                    type="button"
-                    className={`metric-tab ${geoTab === 'city' ? 'active' : ''}`}
-                    style={{ padding: '4px 0' }}
-                    onClick={() => setGeoTab('city')}
-                  >
-                    Cities
-                  </button>
-                </div>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                  {metric === 'sales' ? 'SALES' : metric === 'clicks' ? 'CLICKS' : 'SIGNUPS'}
-                </span>
-              </div>
-              {geoRows.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 13, color: 'var(--ink-muted)' }}>No location data yet.</div>
-              ) : (
-                geoRows.map((row) => {
-                  const maxVal = Math.max(...geoRows.map((r) => r.value), 1);
-                  const pct = Math.max(4, Math.round((row.value / maxVal) * 86));
-                  const label =
-                    row.key === '(none)' ? 'Unknown' : geoTab === 'country' ? COUNTRY_NAMES[row.key] || row.key : row.key;
-                  const active = filters[geoTab] === row.key;
-                  return (
-                    <button
-                      key={row.key}
-                      type="button"
-                      className={`bar-row ${active ? 'active' : ''}`}
-                      onClick={() => toggleDimensionFilter(geoTab, row.key)}
-                    >
-                      <span
-                        className="bar-fill"
-                        style={{
-                          width: `${pct}%`,
-                          background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(20, 20, 19, 0.05)',
-                        }}
-                      />
-                      <span className="bar-row-content truncate">{label}</span>
-                      <span className="bar-row-val">
-                        {metric === 'sales' ? formatCurrency(row.value) : row.value.toLocaleString()}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+          {level1Tab === 'links' && (
+            <>
+              <LinksLedger
+                rows={linkPerf}
+                linkMap={linkMap}
+                overallPerClickCents={overallPerClick}
+                preset={ledgerPreset}
+                onChangePreset={setLedgerPreset}
+                sort={ledgerSort}
+                direction={ledgerDir}
+                onChangeSort={(s, d) => {
+                  setLedgerSort(s);
+                  setLedgerDir(d);
+                }}
+                search={ledgerSearch}
+                onChangeSearch={setLedgerSearch}
+                selectedSlug={deepDiveSlug}
+                onOpen={setDeepDiveSlug}
+                onCreateLink={onCreateLink}
+                onOpenWalkthrough={onOpenWalkthrough}
+              />
 
-            <div className="ledger-card">
-              <div className="breakdown-tabs">
-                <div style={{ display: 'flex', gap: 14 }}>
-                  <button
-                    type="button"
-                    className={`metric-tab ${sourceTab === 'referer' ? 'active' : ''}`}
-                    style={{ padding: '4px 0' }}
-                    onClick={() => setSourceTab('referer')}
-                  >
-                    Sources
-                  </button>
-                  <button
-                    type="button"
-                    className={`metric-tab ${sourceTab === 'device' ? 'active' : ''}`}
-                    style={{ padding: '4px 0' }}
-                    onClick={() => setSourceTab('device')}
-                  >
-                    Devices
-                  </button>
+              {/* Who buys: buy rate by device/system/browser + QR vs. link taps */}
+              <div className="breakdown-grid">
+                <div className="ledger-card" id="buy-rate-card">
+                  <div className="breakdown-tabs">
+                    <div style={{ display: 'flex', gap: 14 }}>
+                      {(Object.keys(RATE_TAB_LABELS) as RateTab[]).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          className={`metric-tab ${rateTab === tab ? 'active' : ''}`}
+                          style={{ padding: '4px 0' }}
+                          onClick={() => setRateTab(tab)}
+                        >
+                          {RATE_TAB_LABELS[tab]}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      BUY RATE
+                    </span>
+                  </div>
+                  {renderRateRows(rateRows, rateTab, 'No clicks yet in this date range.')}
                 </div>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                  {metric === 'sales' ? 'SALES' : metric === 'clicks' ? 'CLICKS' : 'SIGNUPS'}
-                </span>
+
+                <div className="ledger-card" id="qr-split-card">
+                  <div className="breakdown-tabs">
+                    <strong style={{ fontSize: 13 }}>QR code scans vs. link taps</strong>
+                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      BUY RATE
+                    </span>
+                  </div>
+                  {renderRateRows(qrRows, 'qr', 'No clicks yet in this date range.')}
+                  {(qrRows.find((r) => r.key === 'QR code scans')?.clicks ?? 0) === 0 &&
+                    qrRows.some((r) => r.clicks > 0) && (
+                      <p style={{ margin: 0, padding: '4px 16px 14px', fontSize: 12, color: 'var(--ink-muted)' }}>
+                        No QR scans yet. Print a QR code for packaging, flyers, or events to compare it here.
+                      </p>
+                    )}
+                </div>
               </div>
-              {sourceRows.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 13, color: 'var(--ink-muted)' }}>No source data yet.</div>
-              ) : (
-                sourceRows.map((row) => {
-                  const maxVal = Math.max(...sourceRows.map((r) => r.value), 1);
-                  const pct = Math.max(4, Math.round((row.value / maxVal) * 86));
-                  const active = filters[sourceTab] === row.key;
-                  return (
-                    <button
-                      key={row.key}
-                      type="button"
-                      className={`bar-row ${active ? 'active' : ''}`}
-                      onClick={() => toggleDimensionFilter(sourceTab, row.key)}
-                    >
-                      <span
-                        className="bar-fill"
-                        style={{
-                          width: `${pct}%`,
-                          background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(20, 20, 19, 0.05)',
-                        }}
-                      />
-                      <span className="bar-row-content truncate">{row.key === '(none)' ? 'Unknown' : row.key}</span>
-                      <span className="bar-row-val">
-                        {metric === 'sales' ? formatCurrency(row.value) : row.value.toLocaleString()}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
+
+              {/* Interactive Cross-Filtering Breakdowns */}
+              <div className="breakdown-grid">
+                <div className="ledger-card">
+                  <div className="breakdown-tabs">
+                    <div style={{ display: 'flex', gap: 14 }}>
+                      <button
+                        type="button"
+                        className={`metric-tab ${geoTab === 'country' ? 'active' : ''}`}
+                        style={{ padding: '4px 0' }}
+                        onClick={() => setGeoTab('country')}
+                      >
+                        Countries
+                      </button>
+                      <button
+                        type="button"
+                        className={`metric-tab ${geoTab === 'city' ? 'active' : ''}`}
+                        style={{ padding: '4px 0' }}
+                        onClick={() => setGeoTab('city')}
+                      >
+                        Cities
+                      </button>
+                    </div>
+                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      {metric === 'sales' ? 'SALES' : metric === 'clicks' ? 'CLICKS' : 'SIGNUPS'}
+                    </span>
+                  </div>
+                  {geoRows.length === 0 ? (
+                    <div style={{ padding: 16, fontSize: 13, color: 'var(--ink-muted)' }}>No location data yet.</div>
+                  ) : (
+                    geoRows.map((row) => {
+                      const maxVal = Math.max(...geoRows.map((r) => r.value), 1);
+                      const pct = Math.max(4, Math.round((row.value / maxVal) * 86));
+                      const label =
+                        row.key === '(none)' ? 'Unknown' : geoTab === 'country' ? COUNTRY_NAMES[row.key] || row.key : row.key;
+                      const active = filters[geoTab] === row.key;
+                      return (
+                        <button
+                          key={row.key}
+                          type="button"
+                          className={`bar-row ${active ? 'active' : ''}`}
+                          onClick={() => toggleDimensionFilter(geoTab, row.key)}
+                        >
+                          <span
+                            className="bar-fill"
+                            style={{
+                              width: `${pct}%`,
+                              background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(20, 20, 19, 0.05)',
+                            }}
+                          />
+                          <span className="bar-row-content truncate">{label}</span>
+                          <span className="bar-row-val">
+                            {metric === 'sales' ? formatCurrency(row.value) : row.value.toLocaleString()}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="ledger-card">
+                  <div className="breakdown-tabs">
+                    <div style={{ display: 'flex', gap: 14 }}>
+                      <button
+                        type="button"
+                        className={`metric-tab ${sourceTab === 'referer' ? 'active' : ''}`}
+                        style={{ padding: '4px 0' }}
+                        onClick={() => setSourceTab('referer')}
+                      >
+                        Sources
+                      </button>
+                      <button
+                        type="button"
+                        className={`metric-tab ${sourceTab === 'device' ? 'active' : ''}`}
+                        style={{ padding: '4px 0' }}
+                        onClick={() => setSourceTab('device')}
+                      >
+                        Devices
+                      </button>
+                    </div>
+                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      {metric === 'sales' ? 'SALES' : metric === 'clicks' ? 'CLICKS' : 'SIGNUPS'}
+                    </span>
+                  </div>
+                  {sourceRows.length === 0 ? (
+                    <div style={{ padding: 16, fontSize: 13, color: 'var(--ink-muted)' }}>No source data yet.</div>
+                  ) : (
+                    sourceRows.map((row) => {
+                      const maxVal = Math.max(...sourceRows.map((r) => r.value), 1);
+                      const pct = Math.max(4, Math.round((row.value / maxVal) * 86));
+                      const active = filters[sourceTab] === row.key;
+                      return (
+                        <button
+                          key={row.key}
+                          type="button"
+                          className={`bar-row ${active ? 'active' : ''}`}
+                          onClick={() => toggleDimensionFilter(sourceTab, row.key)}
+                        >
+                          <span
+                            className="bar-fill"
+                            style={{
+                              width: `${pct}%`,
+                              background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(20, 20, 19, 0.05)',
+                            }}
+                          />
+                          <span className="bar-row-content truncate">{row.key === '(none)' ? 'Unknown' : row.key}</span>
+                          <span className="bar-row-val">
+                            {metric === 'sales' ? formatCurrency(row.value) : row.value.toLocaleString()}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {level1Tab === 'campaigns' && (
+            <CampaignsTab
+              groupBy={groupBy}
+              onChangeGroupBy={setGroupBy}
+              rows={groupRows}
+              totalNetCents={periodTotals.netCents}
+              loading={groupLoading}
+              onSelectGroup={handleSelectGroup}
+            />
+          )}
+
+          {level1Tab === 'funnel' && <FunnelTimingTab totals={periodTotals} lag={lag} heatmap={heatmap} />}
+
+          {level1Tab === 'recovery' && <RecoveryTab waterfall={waterfall} recovery={recovery} />}
         </>
       )}
 
@@ -896,7 +860,8 @@ export function AnalyticsView({
           filters={filters}
           datasetVersion={datasetVersion}
           linkRecord={linkMap.get(deepDiveSlug)}
-          sales={salesLedger}
+          events={events}
+          sales={sales}
           overallPerClickCents={overallPerClick}
           onClose={closeDeepDive}
           onSaveDestination={(url) => handleSaveDestination(deepDiveSlug, url)}

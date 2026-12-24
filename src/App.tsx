@@ -8,12 +8,14 @@ import {
   fetchFolders,
   fetchLinks,
   fetchMe,
+  fetchSales,
   fetchTags,
   fetchUtmTemplates,
   formatShortLinkDisplay,
   logout,
   type AgentKeyRecord,
   type AnalyticsEventRecord,
+  type AnalyticsSaleRecord,
   type AuthMode,
   type BillingStatusResponse,
   type CustomDomainRecord,
@@ -89,6 +91,7 @@ function AuthenticatedApp() {
   const [utmTemplates, setUtmTemplates] = useState<UtmTemplateRecord[]>([]);
   const [agentKeys, setAgentKeys] = useState<AgentKeyRecord[]>([]);
   const [events, setEvents] = useState<AnalyticsEventRecord[]>([]);
+  const [sales, setSales] = useState<AnalyticsSaleRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [datasetVersion, setDatasetVersion] = useState(0);
 
@@ -132,7 +135,7 @@ function AuthenticatedApp() {
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
     try {
-      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts] = await Promise.all([
+      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls] = await Promise.all([
         fetchLinks(),
         fetchDomains().catch(() => ({ domains: [], cnameTarget: 'cname.brel.cc' })),
         fetchBillingStatus().catch(() => null),
@@ -141,6 +144,7 @@ function AuthenticatedApp() {
         fetchUtmTemplates(),
         fetchAgentKeys(),
         fetchEvents(3500),
+        fetchSales(2000).catch(() => []),
       ]);
       setLinks(lnks);
       setDomains(domRes.domains);
@@ -151,7 +155,8 @@ function AuthenticatedApp() {
       setUtmTemplates(utms);
       setAgentKeys(keys);
       setEvents(evts);
-      await duckDbEngine.loadDataset(evts, lnks);
+      setSales(sls);
+      await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
       setDatasetVersion((v) => v + 1);
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -267,6 +272,7 @@ function AuthenticatedApp() {
     setUser(null);
     setLinks([]);
     setEvents([]);
+    setSales([]);
     setBilling(null);
     setStepUpRequest(null);
     if (res.redirectUrl) window.location.assign(res.redirectUrl);
@@ -435,6 +441,9 @@ function AuthenticatedApp() {
               onChangeSubView={setAnalyticsTab}
               events={events}
               links={links}
+              sales={sales}
+              folders={folders}
+              tags={tags}
               hasActiveDomain={Boolean(activeDefaultDomain)}
               loading={loading}
               showWalkthroughBanner={!walkthroughDismissed}

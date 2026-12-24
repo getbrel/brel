@@ -5,6 +5,7 @@ import type {
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
+  AnalyticsSaleRecord,
   AuthMode,
   BillingStatusResponse,
   CustomDomainRecord,
@@ -34,6 +35,7 @@ export type {
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
+  AnalyticsSaleRecord,
   AuthMode,
   BillingStatusResponse,
   CustomDomainRecord,
@@ -492,6 +494,11 @@ export async function fetchMetatags(url: string): Promise<MetatagsResult> {
 export async function fetchEvents(limit = 3500): Promise<AnalyticsEventRecord[]> {
   const data = await requestJson<{ ok: boolean; events: AnalyticsEventRecord[] }>(`/api/events?limit=${limit}`);
   return data.events;
+}
+
+export async function fetchSales(limit = 2000): Promise<AnalyticsSaleRecord[]> {
+  const data = await requestJson<{ ok: boolean; sales: AnalyticsSaleRecord[] }>(`/api/sales?limit=${limit}`);
+  return data.sales;
 }
 
 export async function resetWorkspace(): Promise<void> {
