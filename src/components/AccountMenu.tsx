@@ -121,7 +121,7 @@ export function AccountMenu({
               <strong className="truncate" style={{ fontSize: 13.5 }}>
                 {user.name}
               </strong>
-              {authMode === 'cloudflare-access' && (
+              {(authMode === 'cloudflare-access' || user.mfaEnrolled) && (
                 <span className="pill-yes">
                   <ShieldCheck size={10} /> Protected
                 </span>

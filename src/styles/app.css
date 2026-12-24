@@ -245,51 +245,6 @@ code {
   border-radius: 10px;
 }
 
-.ws-picker {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  margin-bottom: 14px;
-}
-
-.ws-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--surface-warm);
-  color: var(--ink);
-  font-size: 10.5px;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.ws-select {
-  border: none;
-  background: transparent;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  flex: 1;
-  min-width: 0;
-  cursor: pointer;
-  outline: none;
-}
-
-.ws-identity {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
 .nav-section {
   display: grid;
   gap: 3px;

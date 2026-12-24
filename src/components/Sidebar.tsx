@@ -4,7 +4,6 @@ import {
   Globe,
   Link2,
   Search,
-  ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
 import type { AuthMode, BillingStatusResponse, SessionUser } from '../api.js';
@@ -79,26 +78,6 @@ export function Sidebar({
           >
             <Search size={15} />
           </button>
-        </div>
-
-        <div className="ws-picker">
-          <span className="ws-avatar">{user.name.slice(0, 2).toUpperCase()}</span>
-          <div className="ws-identity">
-            <span className="truncate" style={{ fontSize: 13, fontWeight: 600 }}>
-              {user.name}
-            </span>
-            <span
-              className={user.mfaEnrolled ? 'pill-yes' : 'pill-neutral'}
-              title={
-                user.mfaEnrolled
-                  ? '2-step protection is ready'
-                  : '2-step protection kicks in on sensitive actions'
-              }
-            >
-              <ShieldCheck size={11} />
-              {user.mfaEnrolled ? 'Protected' : 'Step-up ready'}
-            </span>
-          </div>
         </div>
 
         <nav className="nav-section">
