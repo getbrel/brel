@@ -228,7 +228,7 @@ export function leakReason(
   return null;
 }
 
-export type LedgerSort = 'net' | 'clicks' | 'buyRate' | 'perClick' | 'refundRate';
+export type LedgerSort = 'net' | 'clicks' | 'buyRate' | 'perClick' | 'refundRate' | 'roas';
 export type LedgerPreset = 'all' | 'selling' | 'leaking';
 
 export function filterAndSortLedger(
@@ -240,6 +240,7 @@ export function filterAndSortLedger(
     search?: string;
     overallPerClickCents: number | null;
     titleFor?: (slug: string) => string;
+    roasFor?: (row: LinkPerfRow) => number | null;
   },
 ): LinkPerfRow[] {
   const q = (opts.search ?? '').trim().toLowerCase();
@@ -253,6 +254,8 @@ export function filterAndSortLedger(
         return perClickCents(r) ?? -1;
       case 'refundRate':
         return refundRate(r) ?? -1;
+      case 'roas':
+        return opts.roasFor?.(r) ?? -1;
       default:
         return r.netCents;
     }

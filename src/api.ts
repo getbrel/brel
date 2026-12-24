@@ -10,6 +10,8 @@ import type {
   BillingStatusResponse,
   CustomDomainRecord,
   CustomerAttributionRecord,
+  DigestPreview,
+  DigestSettingsResponse,
   FolderRecord,
   MfaStatusResponse,
   OAuthProvidersInfo,
@@ -19,6 +21,7 @@ import type {
   QrStyleConfig,
   SaleLedgerRecord,
   SaleStatus,
+  SavedViewRecord,
   SessionUser,
   ShortLinkRecord,
   ShopifyIntegrationConfig,
@@ -40,6 +43,8 @@ export type {
   BillingStatusResponse,
   CustomDomainRecord,
   CustomerAttributionRecord,
+  DigestPreview,
+  DigestSettingsResponse,
   FolderRecord,
   MfaStatusResponse,
   OAuthProvidersInfo,
@@ -49,6 +54,7 @@ export type {
   QrStyleConfig,
   SaleLedgerRecord,
   SaleStatus,
+  SavedViewRecord,
   SessionUser,
   ShortLinkRecord,
   ShopifyIntegrationConfig,
@@ -106,6 +112,7 @@ export interface LinkInputPayload {
   promoCode?: string | null;
   comments?: string | null;
   folderId?: string | null;
+  costCents?: number | null;
   tagIds?: string[];
 }
 
@@ -451,12 +458,65 @@ export async function fetchFolders(): Promise<FolderRecord[]> {
   return data.folders;
 }
 
-export async function createFolder(name: string, description: string): Promise<FolderRecord> {
+export async function createFolder(
+  name: string,
+  description: string,
+  costCents?: number | null,
+): Promise<FolderRecord> {
   const data = await requestJson<{ ok: boolean; folder: FolderRecord }>('/api/folders', {
     method: 'POST',
-    body: JSON.stringify({ name, description }),
+    body: JSON.stringify({ name, description, costCents: costCents ?? null }),
   });
   return data.folder;
+}
+
+export async function updateFolder(
+  id: string,
+  payload: { name?: string; description?: string; costCents?: number | null },
+): Promise<FolderRecord> {
+  const data = await requestJson<{ ok: boolean; folder: FolderRecord }>(`/api/folders/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.folder;
+}
+
+export async function fetchSavedViews(): Promise<SavedViewRecord[]> {
+  const data = await requestJson<{ ok: boolean; views: SavedViewRecord[] }>('/api/saved-views');
+  return data.views;
+}
+
+export async function createSavedView(name: string, filters: Record<string, string>): Promise<SavedViewRecord> {
+  const data = await requestJson<{ ok: boolean; view: SavedViewRecord }>('/api/saved-views', {
+    method: 'POST',
+    body: JSON.stringify({ name, filters }),
+  });
+  return data.view;
+}
+
+export async function deleteSavedView(id: string): Promise<void> {
+  await requestJson(`/api/saved-views/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchDigestSettings(): Promise<DigestSettingsResponse> {
+  return requestJson<DigestSettingsResponse>('/api/digest/settings');
+}
+
+export async function saveDigestSettings(payload: {
+  enabled: boolean;
+  email: string;
+}): Promise<DigestSettingsResponse> {
+  return requestJson<DigestSettingsResponse>('/api/digest/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendTestDigest(email?: string): Promise<{ ok: boolean; sentTo: string; subject: string }> {
+  return requestJson<{ ok: boolean; sentTo: string; subject: string }>('/api/digest/send-test', {
+    method: 'POST',
+    body: JSON.stringify(email ? { email } : {}),
+  });
 }
 
 export async function deleteFolder(id: string): Promise<void> {

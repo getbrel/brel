@@ -5,17 +5,22 @@ import {
   beginPasskeyRegister,
   deletePasskey,
   disableTotp,
+  fetchDigestSettings,
   fetchMfaStatus,
   fetchStripeIntegration,
   finishPasskeyRegister,
   regenerateRecoveryCodes,
   revokeOtherSessions,
+  saveDigestSettings,
   saveStripeIntegration,
+  sendTestDigest,
   updateMfaPolicy,
   type AuthMode,
+  type DigestSettingsResponse,
   type MfaStatusResponse,
   type SessionUser,
 } from '../api.js';
+import { formatCurrency } from '../analytics/insights.js';
 import type { AccountTab } from './AccountMenu.js';
 
 interface AccountSheetProps {
@@ -67,6 +72,11 @@ export function AccountSheet({
   const [copiedCodes, setCopiedCodes] = useState(false);
   const [secBusy, setSecBusy] = useState<string | null>(null);
 
+  const [digest, setDigest] = useState<DigestSettingsResponse | null>(null);
+  const [digestEnabled, setDigestEnabled] = useState(false);
+  const [digestEmail, setDigestEmail] = useState(user.email);
+  const [digestBusy, setDigestBusy] = useState<'save' | 'test' | null>(null);
+
   const loadSecurity = useCallback(async () => {
     try {
       const res = await fetchMfaStatus();
@@ -83,7 +93,41 @@ export function AccountSheet({
         setCookieDomain(cfg.cookieDomain || '');
       })
       .catch(() => {});
-  }, [openTab, loadSecurity]);
+    fetchDigestSettings()
+      .then((res) => {
+        setDigest(res);
+        setDigestEnabled(res.enabled);
+        setDigestEmail(res.email || user.email);
+      })
+      .catch(() => {});
+  }, [openTab, loadSecurity, user.email]);
+
+  async function handleSaveDigest() {
+    setDigestBusy('save');
+    try {
+      const updated = await saveDigestSettings({ enabled: digestEnabled, email: digestEmail.trim() });
+      setDigest(updated);
+      setDigestEnabled(updated.enabled);
+      setDigestEmail(updated.email);
+      onToast(updated.enabled ? 'Weekly Monday summary turned on' : 'Weekly Monday summary turned off');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not save weekly summary settings');
+    } finally {
+      setDigestBusy(null);
+    }
+  }
+
+  async function handleSendTestDigest() {
+    setDigestBusy('test');
+    try {
+      const res = await sendTestDigest(digestEmail.trim() || undefined);
+      onToast(`Sent test summary to ${res.sentTo}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not send test summary');
+    } finally {
+      setDigestBusy(null);
+    }
+  }
 
   if (!openTab) return null;
 
@@ -440,6 +484,7 @@ export function AccountSheet({
           )}
 
           {openTab === 'settings' && (
+            <div style={{ display: 'grid', gap: 14 }}>
             <form onSubmit={handleSaveSettings} className="surface-card" style={{ display: 'grid', gap: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <strong style={{ fontSize: 15 }}>Sales Tracking Preferences</strong>
@@ -500,6 +545,99 @@ export function AccountSheet({
                 </button>
               </div>
             </form>
+
+            <section className="surface-card" id="digest-settings-card" style={{ display: 'grid', gap: 12 }}>
+              <div className="toggle-row" style={{ alignItems: 'center' }}>
+                <div>
+                  <strong style={{ fontSize: 15, display: 'block' }}>Monday Morning Digest</strong>
+                  <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                    Short email every Monday with last week&apos;s sales, top winner, and biggest leak.
+                  </span>
+                </div>
+                <button
+                  id="digest-toggle-btn"
+                  type="button"
+                  aria-pressed={digestEnabled}
+                  aria-label="Toggle weekly Monday summary email"
+                  className={`switch-btn ${digestEnabled ? 'on' : ''}`}
+                  onClick={() => setDigestEnabled((v) => !v)}
+                >
+                  <span className="switch-knob" />
+                </button>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="digest-email-input">
+                  Send summary to
+                </label>
+                <input
+                  id="digest-email-input"
+                  className="input"
+                  type="email"
+                  value={digestEmail}
+                  onChange={(e) => setDigestEmail(e.target.value)}
+                  placeholder="you@yourstore.com"
+                />
+              </div>
+
+              {digest?.preview && (
+                <div className="digest-preview-box" id="digest-preview-box">
+                  <div className="digest-preview-head">
+                    <span className="kpi-label">Preview · {digest.preview.periodLabel}</span>
+                    {digest.preview.deltaPct !== null && digest.preview.deltaPct !== 0 && (
+                      <span className={`delta ${digest.preview.deltaPct > 0 ? 'delta-good' : 'delta-bad'}`}>
+                        {digest.preview.deltaPct > 0 ? '+' : '−'}
+                        {Math.abs(digest.preview.deltaPct)}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="digest-preview-val mono">
+                    {formatCurrency(digest.preview.netCents)}{' '}
+                    <span>
+                      · {digest.preview.orders} orders · {digest.preview.buyRatePct}% bought
+                    </span>
+                  </div>
+                  {digest.preview.topWinner && (
+                    <div className="digest-preview-line">
+                      <strong>Top winner:</strong> /{digest.preview.topWinner.slug} ({formatCurrency(digest.preview.topWinner.netCents)})
+                    </div>
+                  )}
+                  {digest.preview.worstLeak && (
+                    <div className="digest-preview-line">
+                      <strong>Leak to fix:</strong> /{digest.preview.worstLeak.slug} ({digest.preview.worstLeak.clicks} clicks, {formatCurrency(digest.preview.worstLeak.netCents)})
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  id="digest-save-btn"
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={digestBusy !== null}
+                  onClick={() => void handleSaveDigest()}
+                >
+                  {digestBusy === 'save' ? 'Saving…' : 'Save digest settings'}
+                </button>
+                <button
+                  id="digest-test-btn"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={digestBusy !== null || !digest?.emailConfigured}
+                  title={digest && !digest.emailConfigured ? 'Email delivery is not configured on this server yet' : undefined}
+                  onClick={() => void handleSendTestDigest()}
+                >
+                  {digestBusy === 'test' ? 'Sending…' : 'Send test email'}
+                </button>
+              </div>
+              {digest && !digest.emailConfigured && (
+                <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                  Your preference is saved; email sending turns on once mail delivery is configured on the server.
+                </span>
+              )}
+            </section>
+            </div>
           )}
 
           {openTab === 'help' && (

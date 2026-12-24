@@ -1,18 +1,22 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
+import type { FolderRecord, ShortLinkRecord } from '../api.js';
 import { buyRate, formatCurrency, formatPct, perClickCents } from '../analytics/insights.js';
 import type { GroupBy, GroupRollupRow } from '../analytics/phase2.js';
+import { computeRoi, effectiveGroupCostCents, formatRoas, formatSignedCurrency } from '../analytics/phase3.js';
 
 interface CampaignsTabProps {
   groupBy: GroupBy;
   onChangeGroupBy: (g: GroupBy) => void;
   rows: GroupRollupRow[];
+  folders: FolderRecord[];
+  links: ShortLinkRecord[];
   totalNetCents: number;
   loading?: boolean;
   onSelectGroup: (groupBy: GroupBy, key: string) => void;
 }
 
-type GroupSort = 'net' | 'clicks' | 'buyRate' | 'perClick';
+type GroupSort = 'net' | 'clicks' | 'buyRate' | 'perClick' | 'roas';
 
 const GROUP_LABELS: Record<GroupBy, string> = {
   folder: 'Folders',
@@ -25,12 +29,15 @@ const SORT_LABELS: Record<GroupSort, string> = {
   clicks: 'Clicks',
   buyRate: 'Buy rate',
   perClick: '$ / click',
+  roas: 'ROAS',
 };
 
 export function CampaignsTab({
   groupBy,
   onChangeGroupBy,
   rows,
+  folders,
+  links,
   totalNetCents,
   loading = false,
   onSelectGroup,
@@ -38,21 +45,34 @@ export function CampaignsTab({
   const [sort, setSort] = useState<GroupSort>('net');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
 
+  const enriched = useMemo(
+    () =>
+      rows.map((r) => {
+        const costInfo = effectiveGroupCostCents(groupBy, r.key, folders, links);
+        const roi = computeRoi(r.netCents, costInfo.costCents);
+        return { row: r, roi, costSource: costInfo.source };
+      }),
+    [rows, groupBy, folders, links],
+  );
+
+  const hasAnyFee = enriched.some((e) => e.roi.costCents !== null);
+
   const sorted = useMemo(() => {
-    const val = (r: GroupRollupRow) => {
-      if (sort === 'clicks') return r.clicks;
-      if (sort === 'buyRate') return buyRate(r) ?? -1;
-      if (sort === 'perClick') return perClickCents(r) ?? -1;
-      return r.netCents;
+    const val = (e: (typeof enriched)[number]) => {
+      if (sort === 'clicks') return e.row.clicks;
+      if (sort === 'buyRate') return buyRate(e.row) ?? -1;
+      if (sort === 'perClick') return perClickCents(e.row) ?? -1;
+      if (sort === 'roas') return e.roi.roas ?? -1;
+      return e.row.netCents;
     };
     const mult = dir === 'asc' ? 1 : -1;
-    return [...rows].sort((a, b) => {
+    return [...enriched].sort((a, b) => {
       const diff = val(a) - val(b);
       if (diff !== 0) return diff * mult;
-      if (b.clicks !== a.clicks) return b.clicks - a.clicks;
-      return a.label.localeCompare(b.label);
+      if (b.row.clicks !== a.row.clicks) return b.row.clicks - a.row.clicks;
+      return a.row.label.localeCompare(b.row.label);
     });
-  }, [rows, sort, dir]);
+  }, [enriched, sort, dir]);
 
   function toggleSort(next: GroupSort) {
     if (next === sort) setDir((d) => (d === 'desc' ? 'asc' : 'desc'));
@@ -127,10 +147,10 @@ export function CampaignsTab({
               {sortHeader('clicks')}
               {sortHeader('buyRate')}
               {sortHeader('perClick')}
-              <span role="columnheader" style={{ textAlign: 'right' }}>Share</span>
+              {hasAnyFee ? sortHeader('roas') : <span role="columnheader" style={{ textAlign: 'right' }}>Share</span>}
               {sortHeader('net')}
             </div>
-            {sorted.map((r) => (
+            {sorted.map(({ row: r, roi }) => (
               <button
                 key={r.key}
                 type="button"
@@ -148,19 +168,37 @@ export function CampaignsTab({
                   <span className="group-meta">
                     {r.linkCount} {r.linkCount === 1 ? 'link' : 'links'} · {r.orders.toLocaleString()}{' '}
                     {r.orders === 1 ? 'order' : 'orders'}
+                    {!hasAnyFee ? '' : ` · ${shareFor(r.netCents)} share`}
                   </span>
                 </span>
                 <span role="cell" className="num">{r.clicks.toLocaleString()}</span>
                 <span role="cell" className="num">{rateText(r)}</span>
                 <span role="cell" className="num">{epcText(r)}</span>
-                <span role="cell" className="num">{shareFor(r.netCents)}</span>
-                <span role="cell" className="num num-strong">{formatCurrency(r.netCents)}</span>
+                {hasAnyFee ? (
+                  <span role="cell" className="num">
+                    {roi.roas !== null ? (
+                      <span className="roas-badge">{formatRoas(roi.roas)}</span>
+                    ) : (
+                      '—'
+                    )}
+                  </span>
+                ) : (
+                  <span role="cell" className="num">{shareFor(r.netCents)}</span>
+                )}
+                <span role="cell" className="num-stack">
+                  <span className="num num-strong">{formatCurrency(r.netCents)}</span>
+                  {roi.profitCents !== null && (
+                    <span className={`roi-profit mono ${roi.profitCents < 0 ? 'loss' : ''}`}>
+                      {formatSignedCurrency(roi.profitCents)} profit
+                    </span>
+                  )}
+                </span>
               </button>
             ))}
           </div>
 
           <div className="ledger-cards">
-            {sorted.map((r) => (
+            {sorted.map(({ row: r, roi }) => (
               <button
                 key={r.key}
                 type="button"
@@ -180,15 +218,26 @@ export function CampaignsTab({
                       {r.orders === 1 ? 'order' : 'orders'}
                     </span>
                   </span>
-                  <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: 'var(--emerald-ink)' }}>
-                    {formatCurrency(r.netCents)}
+                  <span style={{ textAlign: 'right' }}>
+                    <span className="mono" style={{ display: 'block', fontSize: 14, fontWeight: 700, color: 'var(--emerald-ink)' }}>
+                      {formatCurrency(r.netCents)}
+                    </span>
+                    {roi.profitCents !== null && (
+                      <span className={`roi-profit mono ${roi.profitCents < 0 ? 'loss' : ''}`}>
+                        {formatSignedCurrency(roi.profitCents)} profit
+                      </span>
+                    )}
                   </span>
                 </span>
                 <span className="ledger-card-metrics mono">
                   <span>{r.clicks.toLocaleString()} clicks</span>
                   <span>{rateText(r)} bought</span>
                   <span>{epcText(r)}/click</span>
-                  <span>{shareFor(r.netCents)} share</span>
+                  {roi.roas !== null ? (
+                    <span className="roas-inline">{formatRoas(roi.roas)} ROAS</span>
+                  ) : (
+                    <span>{shareFor(r.netCents)} share</span>
+                  )}
                 </span>
               </button>
             ))}

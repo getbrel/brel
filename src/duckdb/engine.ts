@@ -40,6 +40,13 @@ import {
   type RecoverySummary,
   type TimeToPurchaseResult,
 } from '../analytics/phase2.js';
+import {
+  aggregateBuyerCohorts,
+  aggregateLinkLtv,
+  EMPTY_COHORTS,
+  type BuyerCohortSummary,
+  type LinkLtvRow,
+} from '../analytics/phase3.js';
 
 const LOST_SQL = LOST_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
 const REFUND_SQL = REFUND_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
@@ -444,11 +451,11 @@ class EdgeDuckDbEngine {
           CREATE TABLE IF NOT EXISTS links (
             id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
             folder_id VARCHAR, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
-            promo_code VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
+            promo_code VARCHAR, cost_cents DOUBLE, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
             sales INTEGER, sale_amount_cents DOUBLE, created_at TIMESTAMP
           );
           CREATE TABLE IF NOT EXISTS folders (
-            id VARCHAR, name VARCHAR
+            id VARCHAR, name VARCHAR, cost_cents DOUBLE
           );
           CREATE TABLE IF NOT EXISTS tags (
             id VARCHAR, name VARCHAR, color VARCHAR
@@ -461,6 +468,7 @@ class EdgeDuckDbEngine {
             click_id VARCHAR, invoice_id VARCHAR, payment_processor VARCHAR, shopify_order_id VARCHAR,
             currency VARCHAR, gross_amount_cents DOUBLE, tax_cents DOUBLE, net_amount_cents DOUBLE,
             refunded_cents DOUBLE, effective_cents DOUBLE, status VARCHAR, attribution_source VARCHAR,
+            buyer_order_number INTEGER, is_repeat_buyer BOOLEAN,
             created_at TIMESTAMP, updated_at TIMESTAMP
           );
         `);
@@ -553,6 +561,7 @@ class EdgeDuckDbEngine {
           utm_medium: l.utmMedium ?? '',
           utm_campaign: l.utmCampaign ?? '',
           promo_code: l.promoCode ?? '',
+          cost_cents: l.costCents ?? null,
           track_conversion: l.trackConversion,
           clicks: l.clicks,
           leads: l.leads,
@@ -561,7 +570,7 @@ class EdgeDuckDbEngine {
           created_at: l.createdAt.replace('Z', ''),
         }));
 
-        const mappedFolders = folders.map((f) => ({ id: f.id, name: f.name }));
+        const mappedFolders = folders.map((f) => ({ id: f.id, name: f.name, cost_cents: f.costCents ?? null }));
         const mappedTags = tags.map((t) => ({ id: t.id, name: t.name, color: t.color }));
         const mappedLinkTags: Array<{ link_id: string; tag_id: string }> = [];
         for (const l of links) {
@@ -587,6 +596,8 @@ class EdgeDuckDbEngine {
           effective_cents: s.effectiveCents,
           status: s.status ?? '',
           attribution_source: s.attributionSource ?? '',
+          buyer_order_number: Number(s.buyerOrderNumber) || 1,
+          is_repeat_buyer: Boolean(s.isRepeatBuyer),
           created_at: s.createdAt.replace('Z', ''),
           updated_at: s.updatedAt.replace('Z', ''),
         }));
@@ -658,6 +669,7 @@ class EdgeDuckDbEngine {
                 CAST(utm_medium AS VARCHAR) AS utm_medium,
                 CAST(utm_campaign AS VARCHAR) AS utm_campaign,
                 CAST(promo_code AS VARCHAR) AS promo_code,
+                TRY_CAST(cost_cents AS DOUBLE) AS cost_cents,
                 CAST(track_conversion AS BOOLEAN) AS track_conversion,
                 CAST(clicks AS INTEGER) AS clicks,
                 CAST(leads AS INTEGER) AS leads,
@@ -674,7 +686,7 @@ class EdgeDuckDbEngine {
             CREATE OR REPLACE TABLE links (
               id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
               folder_id VARCHAR, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
-              promo_code VARCHAR, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
+              promo_code VARCHAR, cost_cents DOUBLE, track_conversion BOOLEAN, clicks INTEGER, leads INTEGER,
               sales INTEGER, sale_amount_cents DOUBLE, created_at TIMESTAMP
             )
           `);
@@ -685,14 +697,14 @@ class EdgeDuckDbEngine {
           try {
             await this.conn.query(`
               CREATE OR REPLACE TABLE folders AS
-              SELECT CAST(id AS VARCHAR) AS id, CAST(name AS VARCHAR) AS name
+              SELECT CAST(id AS VARCHAR) AS id, CAST(name AS VARCHAR) AS name, TRY_CAST(cost_cents AS DOUBLE) AS cost_cents
               FROM read_json_auto('folders.json')
             `);
           } finally {
             await this.db.dropFile('folders.json').catch(() => {});
           }
         } else {
-          await this.conn.query(`CREATE OR REPLACE TABLE folders (id VARCHAR, name VARCHAR)`);
+          await this.conn.query(`CREATE OR REPLACE TABLE folders (id VARCHAR, name VARCHAR, cost_cents DOUBLE)`);
         }
 
         if (mappedTags.length > 0) {
@@ -748,6 +760,8 @@ class EdgeDuckDbEngine {
                 CAST(effective_cents AS DOUBLE) AS effective_cents,
                 CAST(status AS VARCHAR) AS status,
                 CAST(attribution_source AS VARCHAR) AS attribution_source,
+                CAST(buyer_order_number AS INTEGER) AS buyer_order_number,
+                CAST(is_repeat_buyer AS BOOLEAN) AS is_repeat_buyer,
                 CAST(REPLACE(REPLACE(CAST(created_at AS VARCHAR), 'Z', ''), '+00:00', '') AS TIMESTAMP) AS created_at,
                 CAST(REPLACE(REPLACE(CAST(updated_at AS VARCHAR), 'Z', ''), '+00:00', '') AS TIMESTAMP) AS updated_at
               FROM read_json_auto('sales.json')
@@ -762,6 +776,7 @@ class EdgeDuckDbEngine {
               click_id VARCHAR, invoice_id VARCHAR, payment_processor VARCHAR, shopify_order_id VARCHAR,
               currency VARCHAR, gross_amount_cents DOUBLE, tax_cents DOUBLE, net_amount_cents DOUBLE,
               refunded_cents DOUBLE, effective_cents DOUBLE, status VARCHAR, attribution_source VARCHAR,
+              buyer_order_number INTEGER, is_repeat_buyer BOOLEAN,
               created_at TIMESTAMP, updated_at TIMESTAMP
             )
           `);
@@ -1454,6 +1469,97 @@ class EdgeDuckDbEngine {
       );
     }
     return aggregateBuyingHeatmap(this.filterFallbackSales(filters), tzOffsetMinutes);
+  }
+
+  /** Phase 3: New vs. repeat buyer cohorts & revenue per unique buyer. */
+  async getBuyerCohorts(filters: AnalyticsFilters): Promise<BuyerCohortSummary> {
+    const where = buildSalesWhereClause(filters);
+    const rows = await this.queryPlain(`SELECT
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 0 ELSE 1 END), 0) AS DOUBLE) AS new_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 0 ELSE s.effective_cents END), 0) AS DOUBLE) AS new_net_cents,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 1 ELSE 0 END), 0) AS DOUBLE) AS repeat_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN s.effective_cents ELSE 0 END), 0) AS DOUBLE) AS repeat_net_cents,
+      CAST(COUNT(DISTINCT COALESCE(NULLIF(s.buyer_key, ''), s.id)) AS DOUBLE) AS unique_buyers,
+      CAST(COUNT(DISTINCT CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN COALESCE(NULLIF(s.buyer_key, ''), s.id) ELSE NULL END) AS DOUBLE) AS repeat_buyers
+    FROM sales s
+    LEFT JOIN events e ON s.event_id = e.id
+    LEFT JOIN links l ON s.link_id = l.id
+    WHERE ${where} AND COALESCE(s.status, '') NOT IN (${LOST_SQL})`);
+
+    if (rows) {
+      const r = rows[0];
+      if (!r) return EMPTY_COHORTS;
+      const newOrders = Number(r.new_orders) || 0;
+      const newNetCents = Number(r.new_net_cents) || 0;
+      const repeatOrders = Number(r.repeat_orders) || 0;
+      const repeatNetCents = Number(r.repeat_net_cents) || 0;
+      const totalOrders = newOrders + repeatOrders;
+      const totalNetCents = newNetCents + repeatNetCents;
+      const uniqueBuyers = Number(r.unique_buyers) || 0;
+      const repeatBuyers = Number(r.repeat_buyers) || 0;
+      return {
+        newOrders,
+        newNetCents,
+        repeatOrders,
+        repeatNetCents,
+        totalOrders,
+        totalNetCents,
+        uniqueBuyers,
+        repeatBuyers,
+        repeatSharePct: totalNetCents > 0 ? Math.round((repeatNetCents / totalNetCents) * 100) : 0,
+        revenuePerBuyerCents: uniqueBuyers > 0 ? Math.round(totalNetCents / uniqueBuyers) : 0,
+      };
+    }
+    return aggregateBuyerCohorts(this.filterFallbackSales(filters));
+  }
+
+  /** Phase 3: Per-link new vs. repeat revenue and average sales per unique buyer (LTV). */
+  async getLinkLtv(filters: AnalyticsFilters, limit = 10): Promise<LinkLtvRow[]> {
+    const where = buildSalesWhereClause(filters);
+    const rows = await this.queryPlain(`SELECT
+      COALESCE(NULLIF(s.slug, ''), '(none)') AS slug_key,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 0 ELSE 1 END), 0) AS DOUBLE) AS new_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 0 ELSE s.effective_cents END), 0) AS DOUBLE) AS new_net_cents,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN 1 ELSE 0 END), 0) AS DOUBLE) AS repeat_orders,
+      CAST(COALESCE(SUM(CASE WHEN COALESCE(s.is_repeat_buyer, FALSE) OR COALESCE(s.buyer_order_number, 1) >= 2 THEN s.effective_cents ELSE 0 END), 0) AS DOUBLE) AS repeat_net_cents,
+      CAST(COUNT(DISTINCT COALESCE(NULLIF(s.buyer_key, ''), s.id)) AS DOUBLE) AS unique_buyers
+    FROM sales s
+    LEFT JOIN events e ON s.event_id = e.id
+    LEFT JOIN links l ON s.link_id = l.id
+    WHERE ${where} AND COALESCE(s.status, '') NOT IN (${LOST_SQL})
+    GROUP BY slug_key
+    ORDER BY repeat_net_cents DESC, (new_net_cents + repeat_net_cents) DESC
+    LIMIT ${Math.max(1, Math.min(50, limit))}`);
+
+    if (rows) {
+      return rows
+        .map((r) => {
+          const newOrders = Number(r.new_orders) || 0;
+          const newNetCents = Number(r.new_net_cents) || 0;
+          const repeatOrders = Number(r.repeat_orders) || 0;
+          const repeatNetCents = Number(r.repeat_net_cents) || 0;
+          const totalNetCents = newNetCents + repeatNetCents;
+          const uniqueBuyers = Number(r.unique_buyers) || 0;
+          return {
+            slug: String(r.slug_key ?? '(none)'),
+            newOrders,
+            newNetCents,
+            repeatOrders,
+            repeatNetCents,
+            totalNetCents,
+            uniqueBuyers,
+            repeatSharePct: totalNetCents > 0 ? Math.round((repeatNetCents / totalNetCents) * 100) : 0,
+            revenuePerBuyerCents: uniqueBuyers > 0 ? Math.round(totalNetCents / uniqueBuyers) : 0,
+          };
+        })
+        .sort(
+          (a, b) =>
+            b.repeatNetCents - a.repeatNetCents ||
+            b.revenuePerBuyerCents - a.revenuePerBuyerCents ||
+            b.totalNetCents - a.totalNetCents,
+        );
+    }
+    return aggregateLinkLtv(this.filterFallbackSales(filters)).slice(0, limit);
   }
 
   async runRawSql(sql: string): Promise<SqlQueryResult> {

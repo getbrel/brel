@@ -216,6 +216,7 @@ export interface ShortLinkRecord {
   comments: string | null;
   folderId: string | null;
   tagIds: string[];
+  costCents: number | null;
   clicks: number;
   leads: number;
   sales: number;
@@ -237,6 +238,7 @@ export interface FolderRecord {
   name: string;
   description: string;
   accessLevel: 'write' | 'read';
+  costCents: number | null;
   createdAt: string;
 }
 
@@ -357,8 +359,41 @@ export interface AnalyticsSaleRecord {
   effectiveCents: number;
   status: SaleStatus;
   attributionSource: string;
+  buyerOrderNumber: number;
+  isRepeatBuyer: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SavedViewRecord {
+  id: string;
+  name: string;
+  filters: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DigestPreview {
+  periodLabel: string;
+  netCents: number;
+  priorNetCents: number;
+  deltaPct: number | null;
+  orders: number;
+  clicks: number;
+  buyRatePct: number;
+  epcCents: number;
+  topWinner: { slug: string; netCents: number; epcCents: number; orders: number } | null;
+  worstLeak: { slug: string; clicks: number; netCents: number } | null;
+  mobileGap: { mobileRatePct: number; desktopRatePct: number; gapPct: number } | null;
+}
+
+export interface DigestSettingsResponse {
+  ok: boolean;
+  enabled: boolean;
+  email: string;
+  lastSentWeek: string;
+  emailConfigured: boolean;
+  preview: DigestPreview;
 }
 
 export interface StripeWebhookEventLog {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computePkceChallenge, decryptSecret, encryptSecret, generateTotpCode, isCurrentSecretVersion } from './auth-crypto.ts';
-import app, { LinkWorkspaceDO, type BrelEnv } from './index.ts';
+import app, { LinkWorkspaceDO, runScheduledDigests, type BrelEnv } from './index.ts';
 import {
   exchangeShopifyAccessToken,
   fetchRecentShopifyOrders,
@@ -3673,5 +3673,160 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     });
 
     expect(eventsJson.events.some((e) => e.city === 'San Francisco')).toBe(false);
+  });
+
+  it('supports Phase 3 link/folder fees, repeat buyer sequencing, saved views, and weekly digest', async () => {
+    const sentEmails: Array<{ to: string; subject: string; text: string; html: string }> = [];
+    const env = createMemoryWorkspaceEnv('test-signing-secret', {
+      __TEST_SEND_EMAIL: async (msg) => {
+        sentEmails.push(msg);
+      },
+    });
+    const cookie = await loginDevSession(env);
+
+    // 1. Folder fee create & PATCH
+    const folderRes = await app.request(
+      '/api/folders',
+      {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Creators', description: 'Paid posts', costCents: 30000 }),
+      },
+      env,
+    );
+    expect(folderRes.status).toBe(201);
+    const folderJson = (await folderRes.json()) as { folder: { id: string; costCents: number | null } };
+    expect(folderJson.folder.costCents).toBe(30000);
+
+    const patchFolder = await app.request(
+      `/api/folders/${folderJson.folder.id}`,
+      {
+        method: 'PATCH',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ costCents: 45000 }),
+      },
+      env,
+    );
+    expect(patchFolder.status).toBe(200);
+    expect(((await patchFolder.json()) as { folder: { costCents: number } }).folder.costCents).toBe(45000);
+
+    // 2. Link fee create & PATCH
+    const linkRes = await app.request(
+      '/api/links',
+      {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://example.com/p', key: 'creator-1', folderId: folderJson.folder.id, costCents: 15000, trackConversion: true }),
+      },
+      env,
+    );
+    expect(linkRes.status).toBe(201);
+    const linkJson = (await linkRes.json()) as { link: { id: string; costCents: number | null } };
+    expect(linkJson.link.costCents).toBe(15000);
+
+    const patchLink = await app.request(
+      `/api/links/${linkJson.link.id}`,
+      {
+        method: 'PATCH',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ costCents: 20000 }),
+      },
+      env,
+    );
+    expect(patchLink.status).toBe(200);
+    expect(((await patchLink.json()) as { link: { costCents: number } }).link.costCents).toBe(20000);
+
+    // 3. Buyer repeat sequence across tracked sales (refunded 1st order does not turn 2nd into repeat)
+    const trackSale = (amountCents: number, customerExternalId: string) =>
+      app.request(
+        '/api/track/sale',
+        {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: amountCents,
+            currency: 'usd',
+            slug: 'creator-1',
+            customerExternalId,
+            eventName: 'Order',
+          }),
+        },
+        env,
+      );
+    expect((await trackSale(5000, 'buyer_1')).status).toBe(201);
+    expect((await trackSale(8000, 'buyer_1')).status).toBe(201);
+    expect((await trackSale(6000, 'buyer_2')).status).toBe(201);
+
+    const salesRes = await app.request('/api/sales', { headers: { Cookie: cookie } }, env);
+    expect(salesRes.status).toBe(200);
+    const salesJson = (await salesRes.json()) as {
+      sales: Array<{ buyerKey: string; netAmountCents: number; buyerOrderNumber: number; isRepeatBuyer: boolean }>;
+    };
+    const b1Sales = salesJson.sales
+      .filter((s) => s.buyerKey === 'buyer_1')
+      .sort((a, b) => a.buyerOrderNumber - b.buyerOrderNumber);
+    expect(b1Sales).toHaveLength(2);
+    expect(b1Sales[0]).toMatchObject({ buyerOrderNumber: 1, isRepeatBuyer: false });
+    expect(b1Sales[1]).toMatchObject({ buyerOrderNumber: 2, isRepeatBuyer: true });
+    expect(salesJson.sales.find((s) => s.buyerKey === 'buyer_2')).toMatchObject({
+      buyerOrderNumber: 1,
+      isRepeatBuyer: false,
+    });
+
+    // 4. Saved Views CRUD
+    const createView = await app.request(
+      '/api/saved-views',
+      {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Creators 7d', filters: { interval: '7d', folderId: folderJson.folder.id, bogus: 'ignored' } }),
+      },
+      env,
+    );
+    expect(createView.status).toBe(201);
+    const viewJson = (await createView.json()) as { view: { id: string; name: string; filters: Record<string, string> } };
+    expect(viewJson.view.filters).toEqual({ interval: '7d', folderId: folderJson.folder.id });
+
+    const listViews = await app.request('/api/saved-views', { headers: { Cookie: cookie } }, env);
+    expect(((await listViews.json()) as { views: unknown[] }).views).toHaveLength(1);
+
+    const delView = await app.request(`/api/saved-views/${viewJson.view.id}`, { method: 'DELETE', headers: { Cookie: cookie } }, env);
+    expect(delView.status).toBe(200);
+
+    // 5. Digest settings, test send, and scheduled cron idempotency
+    const saveDigest = await app.request(
+      '/api/digest/settings',
+      {
+        method: 'PUT',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, email: 'owner@example.com' }),
+      },
+      env,
+    );
+    expect(saveDigest.status).toBe(200);
+    const digestState = (await saveDigest.json()) as { enabled: boolean; email: string; preview: { netCents: number } };
+    expect(digestState.enabled).toBe(true);
+    expect(digestState.email).toBe('owner@example.com');
+    expect(digestState.preview.netCents).toBe(19000);
+
+    const sendTest = await app.request(
+      '/api/digest/send-test',
+      { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' },
+      env,
+    );
+    expect(sendTest.status).toBe(200);
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]!.to).toBe('owner@example.com');
+    expect(sentEmails[0]!.subject).toContain('$190');
+
+    const nowMon = Date.UTC(2026, 11, 28, 13, 0, 0);
+    const run1 = await runScheduledDigests(env, nowMon);
+    expect(run1).toEqual({ sent: 1, skipped: 0 });
+    expect(sentEmails).toHaveLength(2);
+
+    // Same week must be idempotent (never double-send)
+    const run2 = await runScheduledDigests(env, nowMon + 3_600_000);
+    expect(run2).toEqual({ sent: 0, skipped: 0 });
+    expect(sentEmails).toHaveLength(2);
   });
 });

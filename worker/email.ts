@@ -282,18 +282,13 @@ function buildSignInCodeMessage(code: string, appHost: string): { subject: strin
   return { subject, text, html };
 }
 
-export async function sendSignInCodeEmail(
+async function deliverEmail(
   env: BrelEnv,
-  params: { to: string; code: string; appHost: string },
+  params: { to: string; subject: string; text: string; html: string; appHost: string; code: string },
 ): Promise<void> {
   const to = assertCleanEmail(params.to, 'recipient');
-  if (!/^\d{6}$/.test(params.code)) {
-    throw new Error('Invalid sign-in code.');
-  }
-  const { subject, text, html } = buildSignInCodeMessage(params.code, params.appHost);
-
   if (typeof env.__TEST_SEND_EMAIL === 'function') {
-    await env.__TEST_SEND_EMAIL({ to, subject, text, html, code: params.code });
+    await env.__TEST_SEND_EMAIL({ to, subject: params.subject, text: params.text, html: params.html, code: params.code });
     return;
   }
 
@@ -309,9 +304,9 @@ export async function sendSignInCodeEmail(
       body: JSON.stringify({
         from: fromHeader,
         to: [to],
-        subject,
-        text,
-        html,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
       }),
     });
     if (!res.ok) {
@@ -325,9 +320,27 @@ export async function sendSignInCodeEmail(
     to,
     fromHeader,
     envelopeFrom,
-    subject,
-    text,
-    html,
+    subject: params.subject,
+    text: params.text,
+    html: params.html,
     appHost: params.appHost,
   });
+}
+
+export async function sendSignInCodeEmail(
+  env: BrelEnv,
+  params: { to: string; code: string; appHost: string },
+): Promise<void> {
+  if (!/^\d{6}$/.test(params.code)) {
+    throw new Error('Invalid sign-in code.');
+  }
+  const { subject, text, html } = buildSignInCodeMessage(params.code, params.appHost);
+  await deliverEmail(env, { to: params.to, subject, text, html, appHost: params.appHost, code: params.code });
+}
+
+export async function sendDigestEmail(
+  env: BrelEnv,
+  params: { to: string; subject: string; text: string; html: string; appHost: string },
+): Promise<void> {
+  await deliverEmail(env, { ...params, code: 'digest' });
 }

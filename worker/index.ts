@@ -29,7 +29,8 @@ import {
   isProductionEnv,
   verifyCloudflareAccessJwt,
 } from './cf-access.js';
-import { isEmailTransportConfigured, sendSignInCodeEmail } from './email.js';
+import { buildWeeklyDigestEmail, isoWeekKey } from './digest.js';
+import { isEmailTransportConfigured, sendDigestEmail, sendSignInCodeEmail } from './email.js';
 import { getMcpDiscoveryInfo, handleMcpRequest } from './mcp.js';
 import { renderPrivacyHtml, renderShopifyHelpHtml, renderTermsHtml } from './legal-pages.js';
 import {
@@ -2226,6 +2227,97 @@ app.get('/api/sales', async (c) => {
   return forwardToWorkspace(c.env, ws, `/sales${search}`, undefined, c.req.raw);
 });
 
+app.get('/api/saved-views', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  return forwardToWorkspace(c.env, sanitizeWorkspaceSlug(auth.session.user.workspaceSlug), '/saved-views', undefined, c.req.raw);
+});
+
+app.post('/api/saved-views', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  return forwardToWorkspace(c.env, sanitizeWorkspaceSlug(auth.session.user.workspaceSlug), '/saved-views', undefined, c.req.raw);
+});
+
+app.delete('/api/saved-views/:id', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const id = encodeURIComponent(c.req.param('id'));
+  return forwardToWorkspace(c.env, sanitizeWorkspaceSlug(auth.session.user.workspaceSlug), `/saved-views/${id}`, { method: 'DELETE' });
+});
+
+app.get('/api/digest/settings', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const res = await forwardToWorkspace(c.env, ws, '/digest/settings', { method: 'GET' });
+  const data = (await res.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
+  return c.json({
+    ...data,
+    email: typeof data.email === 'string' && data.email ? data.email : auth.session.user.email,
+    emailConfigured: isEmailTransportConfigured(c.env),
+  }, res.status as 200);
+});
+
+app.put('/api/digest/settings', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean; email?: string };
+  const email = (body.email ?? auth.session.user.email ?? '').trim().toLowerCase();
+  const res = await forwardToWorkspace(c.env, ws, '/digest/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: Boolean(body.enabled), email }),
+  });
+  const data = (await res.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
+  if (!res.ok) return c.json(data, res.status as 400);
+  await authStoreFetch(c.env, '/auth-store/digest/sync', {
+    method: 'POST',
+    body: JSON.stringify({ workspaceSlug: ws, email: String(data.email ?? email), enabled: Boolean(data.enabled) }),
+  });
+  return c.json({
+    ...data,
+    email: typeof data.email === 'string' && data.email ? data.email : auth.session.user.email,
+    emailConfigured: isEmailTransportConfigured(c.env),
+  });
+});
+
+app.post('/api/digest/send-test', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const rl = await enforceRateLimit(c.env, `digest-test:${ws}`, 5, 60 * 60_000);
+  if (rl) return rl;
+  if (!isEmailTransportConfigured(c.env)) {
+    return c.json(
+      { ok: false, message: 'Email delivery is not set up on this server yet.' },
+      400,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { email?: string };
+  const previewRes = await forwardToWorkspace(c.env, ws, '/digest/preview', { method: 'POST' });
+  const previewData = (await previewRes.json().catch(() => ({}))) as {
+    email?: string;
+    preview?: import('./types.js').DigestPreview;
+  };
+  if (!previewRes.ok || !previewData.preview) {
+    return c.json({ ok: false, message: 'Could not build your weekly summary.' }, 500);
+  }
+  const to = (body.email || previewData.email || auth.session.user.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to)) {
+    return c.json({ ok: false, message: 'Enter a valid email address.' }, 400);
+  }
+  const appHost = c.env.APP_HOST || new URL(c.req.url).host;
+  const msg = buildWeeklyDigestEmail({
+    preview: previewData.preview,
+    workspaceName: auth.session.user.name || 'your store',
+    appHost,
+  });
+  await sendDigestEmail(c.env, { to, ...msg, appHost });
+  return c.json({ ok: true, sentTo: to, subject: msg.subject });
+});
+
 app.get('/api/analytics/summary', async (c) => {
   const auth = await requireVerifiedSession(c.req.raw, c.env);
   if (!auth.ok) return auth.response;
@@ -3840,4 +3932,63 @@ app.notFound(async (c) => {
   return c.json({ ok: false, code: 'NOT_FOUND', message: 'Not found.' }, 404);
 });
 
-export default app;
+export async function runScheduledDigests(
+  env: BrelEnv,
+  nowMs = Date.now(),
+): Promise<{ sent: number; skipped: number }> {
+  if (!isEmailTransportConfigured(env)) return { sent: 0, skipped: 0 };
+  const week = isoWeekKey(nowMs);
+  const dueRes = await authStoreFetch(env, `/auth-store/digest/due?week=${encodeURIComponent(week)}`, {
+    method: 'GET',
+  });
+  if (!dueRes.ok) return { sent: 0, skipped: 0 };
+  const dueData = (await dueRes.json().catch(() => ({}))) as {
+    subscriptions?: Array<{ workspaceSlug: string; email: string }>;
+  };
+  const subs = dueData.subscriptions ?? [];
+  const appHost = env.APP_HOST || 'getbrel.com';
+  let sent = 0;
+  let skipped = 0;
+
+  for (const sub of subs) {
+    try {
+      const previewRes = await forwardToWorkspace(env, sub.workspaceSlug, '/digest/preview', { method: 'POST' });
+      const previewData = (await previewRes.json().catch(() => ({}))) as {
+        preview?: import('./types.js').DigestPreview;
+      };
+      if (!previewRes.ok || !previewData.preview) {
+        skipped += 1;
+        continue;
+      }
+      const msg = buildWeeklyDigestEmail({
+        preview: previewData.preview,
+        workspaceName: 'your store',
+        appHost,
+      });
+      await sendDigestEmail(env, { to: sub.email, ...msg, appHost });
+      await Promise.all([
+        forwardToWorkspace(env, sub.workspaceSlug, '/digest/mark-sent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ week }),
+        }),
+        authStoreFetch(env, '/auth-store/digest/mark-sent', {
+          method: 'POST',
+          body: JSON.stringify({ workspaceSlug: sub.workspaceSlug, week }),
+        }),
+      ]);
+      sent += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { sent, skipped };
+}
+
+export default {
+  fetch: app.fetch,
+  request: app.request.bind(app) as typeof app.request,
+  scheduled(_controller: ScheduledController, env: BrelEnv, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduledDigests(env));
+  },
+};

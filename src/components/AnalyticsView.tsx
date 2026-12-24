@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, Plus, X } from 'lucide-react';
+import { Bookmark, Download, Mail, Plus, X } from 'lucide-react';
 import {
+  createSavedView,
+  deleteSavedView,
   updateLink,
   type AnalyticsEventRecord,
   type AnalyticsSaleRecord,
   type FolderRecord,
+  type SavedViewRecord,
   type ShortLinkRecord,
   type TagRecord,
 } from '../api.js';
@@ -39,6 +42,11 @@ import {
   type TimeToPurchaseResult,
 } from '../analytics/phase2.js';
 import {
+  EMPTY_COHORTS,
+  type BuyerCohortSummary,
+  type LinkLtvRow,
+} from '../analytics/phase3.js';
+import {
   duckDbEngine,
   type AnalyticsFilters,
   type BreakdownDimension,
@@ -54,6 +62,7 @@ import { FunnelTimingTab } from './FunnelTimingTab.js';
 import { LinkDeepDive } from './LinkDeepDive.js';
 import { LinksLedger } from './LinksLedger.js';
 import { RecoveryTab } from './RecoveryTab.js';
+import { SponsorReportModal } from './SponsorReportModal.js';
 import { TrendChart } from './TrendChart.js';
 
 interface AnalyticsViewProps {
@@ -68,6 +77,11 @@ interface AnalyticsViewProps {
   sales: AnalyticsSaleRecord[];
   folders: FolderRecord[];
   tags: TagRecord[];
+  savedViews?: SavedViewRecord[];
+  onSavedViewsChanged?: (next: SavedViewRecord[]) => void;
+  initialInspectSlug?: string | null;
+  onConsumedInspectSlug?: () => void;
+  onOpenDigestSettings?: () => void;
   hasActiveDomain?: boolean;
   loading: boolean;
   showWalkthroughBanner?: boolean;
@@ -123,7 +137,7 @@ const LEVEL1_TABS: ReadonlyArray<{ key: Level1Tab; label: string }> = [
   { key: 'links', label: 'Links' },
   { key: 'campaigns', label: 'Campaigns & Folders' },
   { key: 'funnel', label: 'Funnel & Timing' },
-  { key: 'recovery', label: 'Money & Recovery' },
+  { key: 'recovery', label: 'Money & Repeat' },
 ];
 
 const MIN_RATE_CLICKS = 5;
@@ -150,6 +164,11 @@ export function AnalyticsView({
   sales,
   folders,
   tags,
+  savedViews = [],
+  onSavedViewsChanged,
+  initialInspectSlug,
+  onConsumedInspectSlug,
+  onOpenDigestSettings,
   hasActiveDomain = false,
   loading: _loading,
   showWalkthroughBanner,
@@ -176,8 +195,14 @@ export function AnalyticsView({
 
   const [waterfall, setWaterfall] = useState<MoneyWaterfall>(EMPTY_WATERFALL);
   const [recovery, setRecovery] = useState<RecoverySummary>(EMPTY_RECOVERY);
+  const [buyerCohorts, setBuyerCohorts] = useState<BuyerCohortSummary>(EMPTY_COHORTS);
+  const [linkLtv, setLinkLtv] = useState<LinkLtvRow[]>([]);
   const [lag, setLag] = useState<TimeToPurchaseResult>(EMPTY_LAG);
   const [heatmap, setHeatmap] = useState<HeatmapResult>(EMPTY_HEATMAP);
+  const [savingViewOpen, setSavingViewOpen] = useState(false);
+  const [viewNameDraft, setViewNameDraft] = useState('');
+  const [viewBusy, setViewBusy] = useState(false);
+  const [sponsorLink, setSponsorLink] = useState<ShortLinkRecord | null>(null);
 
   const [geoTab, setGeoTab] = useState<BreakdownDimension>('country');
   const [sourceTab, setSourceTab] = useState<BreakdownDimension>('referer');
@@ -239,7 +264,7 @@ export function AnalyticsView({
   const loadPerformance = useCallback(async () => {
     const priorRange = getPriorRange(filters.interval);
     const tzOffsetMin = -new Date().getTimezoneOffset();
-    const [cur, prior, perf, devices, qr, wf, rec, lagRes, hm] = await Promise.all([
+    const [cur, prior, perf, devices, qr, wf, rec, lagRes, hm, cohorts, ltv] = await Promise.all([
       duckDbEngine.getPeriodTotals(filters),
       priorRange ? duckDbEngine.getPeriodTotals(filters, priorRange) : Promise.resolve(null),
       duckDbEngine.getLinkPerformance(filters),
@@ -249,6 +274,8 @@ export function AnalyticsView({
       duckDbEngine.getAttributionRecovery(filters),
       duckDbEngine.getTimeToPurchase(filters),
       duckDbEngine.getBuyingHeatmap(filters, tzOffsetMin),
+      duckDbEngine.getBuyerCohorts(filters),
+      duckDbEngine.getLinkLtv(filters, 8),
     ]);
     setPeriodTotals(cur);
     setPriorTotals(prior);
@@ -259,6 +286,8 @@ export function AnalyticsView({
     setRecovery(rec);
     setLag(lagRes);
     setHeatmap(hm);
+    setBuyerCohorts(cohorts);
+    setLinkLtv(ltv);
   }, [filters]);
 
   const loadRates = useCallback(async () => {
@@ -289,6 +318,13 @@ export function AnalyticsView({
   useEffect(() => {
     void loadGroups().catch(() => {});
   }, [loadGroups, datasetVersion]);
+
+  useEffect(() => {
+    if (initialInspectSlug) {
+      setDeepDiveSlug(initialInspectSlug);
+      onConsumedInspectSlug?.();
+    }
+  }, [initialInspectSlug, onConsumedInspectSlug]);
 
   const aligned = useMemo(
     () => alignComparisonSeries(filters.interval, series, priorSeries, seriesNowMs),
@@ -366,6 +402,74 @@ export function AnalyticsView({
       onToast(err instanceof Error ? err.message : 'Could not update destination');
       return false;
     }
+  }
+
+  async function handleSaveCost(slug: string, costCents: number | null): Promise<boolean> {
+    const record = linkMap.get(slug);
+    if (!record) return false;
+    try {
+      await updateLink(record.id, { costCents });
+      await onReload();
+      onToast(costCents !== null ? `Saved fee for /${slug}` : `Cleared fee for /${slug}`);
+      return true;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not save fee');
+      return false;
+    }
+  }
+
+  async function handleCreateSavedView() {
+    const cleanName = viewNameDraft.trim();
+    if (!cleanName) return;
+    const active: Record<string, string> = { interval: filters.interval };
+    for (const [k, v] of Object.entries(filters)) {
+      if (typeof v === 'string' && v.trim()) active[k] = v.trim();
+    }
+    setViewBusy(true);
+    try {
+      const created = await createSavedView(cleanName, active);
+      onSavedViewsChanged?.([created, ...savedViews]);
+      setViewNameDraft('');
+      setSavingViewOpen(false);
+      onToast(`Saved view “${created.name}”`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not save view');
+    } finally {
+      setViewBusy(false);
+    }
+  }
+
+  async function handleDeleteSavedView(id: string) {
+    try {
+      await deleteSavedView(id);
+      onSavedViewsChanged?.(savedViews.filter((v) => v.id !== id));
+      onToast('Removed saved view');
+    } catch {
+      onToast('Could not remove saved view');
+    }
+  }
+
+  function applySavedView(view: SavedViewRecord) {
+    const next: AnalyticsFilters = {
+      interval: (['1h', '24h', '7d', '30d', '90d', 'all'].includes(view.filters.interval ?? '')
+        ? view.filters.interval
+        : '30d') as IntervalKey,
+    };
+    for (const [k, v] of Object.entries(view.filters)) {
+      if (k !== 'interval' && v) {
+        (next as unknown as Record<string, string>)[k] = v;
+      }
+    }
+    onChangeFilters(next);
+  }
+
+  function isSavedViewActive(view: SavedViewRecord): boolean {
+    const viewKeys = Object.keys(view.filters).filter((k) => view.filters[k]);
+    const curKeys = Object.entries(filters)
+      .filter(([, v]) => Boolean(v))
+      .map(([k]) => k);
+    if (viewKeys.length !== curKeys.length) return false;
+    return viewKeys.every((k) => (filters as unknown as Record<string, string | undefined>)[k] === view.filters[k]);
   }
 
   const firstName = userName.split(' ')[0] || '';
@@ -526,6 +630,90 @@ export function AnalyticsView({
               </div>
             </div>
           )}
+
+          {/* Saved views (agencies & repeat checks) + weekly digest shortcut */}
+          <div className="saved-views-bar" id="saved-views-bar">
+            {savedViews.map((sv) => (
+              <span key={sv.id} className={`saved-view-pill ${isSavedViewActive(sv) ? 'active' : ''}`}>
+                <button
+                  type="button"
+                  className="saved-view-apply"
+                  onClick={() => applySavedView(sv)}
+                >
+                  <Bookmark size={12} aria-hidden="true" />
+                  {sv.name}
+                </button>
+                <button
+                  type="button"
+                  className="saved-view-del"
+                  aria-label={`Delete ${sv.name}`}
+                  onClick={() => void handleDeleteSavedView(sv.id)}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+
+            {savingViewOpen ? (
+              <form
+                className="saved-view-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleCreateSavedView();
+                }}
+              >
+                <input
+                  id="saved-view-name-input"
+                  className="input"
+                  style={{ width: 160, minHeight: 30, padding: '4px 10px', fontSize: 12.5 }}
+                  value={viewNameDraft}
+                  onChange={(e) => setViewNameDraft(e.target.value)}
+                  placeholder="View name"
+                  aria-label="Saved view name"
+                />
+                <button
+                  id="saved-view-submit-btn"
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  style={{ minHeight: 30 }}
+                  disabled={viewBusy || !viewNameDraft.trim()}
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ minHeight: 30 }}
+                  onClick={() => {
+                    setSavingViewOpen(false);
+                    setViewNameDraft('');
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <button
+                id="save-view-btn"
+                type="button"
+                className="saved-view-action"
+                onClick={() => setSavingViewOpen(true)}
+              >
+                <Bookmark size={12} aria-hidden="true" /> Save view
+              </button>
+            )}
+
+            {onOpenDigestSettings && (
+              <button
+                id="open-digest-btn"
+                type="button"
+                className="saved-view-action saved-view-digest"
+                onClick={onOpenDigestSettings}
+              >
+                <Mail size={12} aria-hidden="true" /> Weekly digest
+              </button>
+            )}
+          </div>
 
           {activeFilterEntries.length > 0 && (
             <div className="filter-chip-row" id="active-filter-chips">
@@ -842,6 +1030,8 @@ export function AnalyticsView({
               groupBy={groupBy}
               onChangeGroupBy={setGroupBy}
               rows={groupRows}
+              folders={folders}
+              links={links}
               totalNetCents={periodTotals.netCents}
               loading={groupLoading}
               onSelectGroup={handleSelectGroup}
@@ -850,7 +1040,15 @@ export function AnalyticsView({
 
           {level1Tab === 'funnel' && <FunnelTimingTab totals={periodTotals} lag={lag} heatmap={heatmap} />}
 
-          {level1Tab === 'recovery' && <RecoveryTab waterfall={waterfall} recovery={recovery} />}
+          {level1Tab === 'recovery' && (
+            <RecoveryTab
+              waterfall={waterfall}
+              recovery={recovery}
+              cohorts={buyerCohorts}
+              linkLtv={linkLtv}
+              onOpenLink={setDeepDiveSlug}
+            />
+          )}
         </>
       )}
 
@@ -865,12 +1063,25 @@ export function AnalyticsView({
           overallPerClickCents={overallPerClick}
           onClose={closeDeepDive}
           onSaveDestination={(url) => handleSaveDestination(deepDiveSlug, url)}
+          onSaveCost={(costCents) => handleSaveCost(deepDiveSlug, costCents)}
+          onOpenSponsorReport={() => {
+            const rec = linkMap.get(deepDiveSlug);
+            if (rec) setSponsorLink(rec);
+          }}
           onFilterToLink={() => {
             onChangeFilters({ ...filters, slug: deepDiveSlug });
             setDeepDiveSlug(null);
           }}
         />
       )}
+
+      <SponsorReportModal
+        open={Boolean(sponsorLink)}
+        link={sponsorLink}
+        defaultBrandName={userName}
+        onClose={() => setSponsorLink(null)}
+        onToast={onToast}
+      />
     </div>
   );
 }

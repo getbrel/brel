@@ -1,15 +1,22 @@
 import { formatCurrency } from '../analytics/insights.js';
 import type { MoneyWaterfall, RecoverySummary } from '../analytics/phase2.js';
+import type { BuyerCohortSummary, LinkLtvRow } from '../analytics/phase3.js';
 
 interface RecoveryTabProps {
   waterfall: MoneyWaterfall;
   recovery: RecoverySummary;
+  cohorts: BuyerCohortSummary;
+  linkLtv: LinkLtvRow[];
+  onOpenLink: (slug: string) => void;
 }
 
-export function RecoveryTab({ waterfall, recovery }: RecoveryTabProps) {
+export function RecoveryTab({ waterfall, recovery, cohorts, linkLtv, onOpenLink }: RecoveryTabProps) {
   const refundsAndDisputes = waterfall.refundedCents + waterfall.disputedCents;
   const keptShare =
     waterfall.grossCents > 0 ? Math.round((waterfall.netKeptCents / waterfall.grossCents) * 100) : 0;
+  const newSharePct =
+    cohorts.totalNetCents > 0 ? Math.round((cohorts.newNetCents / cohorts.totalNetCents) * 100) : 0;
+  const topLtv = linkLtv.slice(0, 6);
 
   return (
     <div className="phase2-stack" id="recovery-tab">
@@ -111,6 +118,96 @@ export function RecoveryTab({ waterfall, recovery }: RecoveryTabProps) {
                 Every sale here came from a direct link click. Add a backup discount code to your top creator links so
                 you still get credit when shoppers switch phones or block tracking.
               </p>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* 3. Phase 3: New vs. repeat buyer cohorts & link LTV */}
+      <section className="ledger-card phase2-card" id="buyer-cohorts-card">
+        <div className="phase2-head">
+          <div>
+            <strong>New vs. repeat buyers</strong>
+            <span className="phase2-sub">First-time orders compared with customers who come back again</span>
+          </div>
+          {cohorts.totalOrders > 0 && (
+            <span className="pill-yes mono">{cohorts.repeatSharePct}% repeat</span>
+          )}
+        </div>
+
+        {cohorts.totalOrders === 0 ? (
+          <p className="dd-empty">No kept orders in this date range yet.</p>
+        ) : (
+          <>
+            <div className="cohort-stats">
+              <div className="wf-card">
+                <span>Unique buyers</span>
+                <strong className="mono">{cohorts.uniqueBuyers.toLocaleString()}</strong>
+                <small>{cohorts.totalOrders.toLocaleString()} total orders</small>
+              </div>
+              <div className="wf-card wf-net">
+                <span>Avg sales / buyer</span>
+                <strong className="mono">{formatCurrency(cohorts.revenuePerBuyerCents)}</strong>
+                <small>Lifetime value in view</small>
+              </div>
+              <div className="wf-card">
+                <span>Repeat buyers</span>
+                <strong className="mono">{cohorts.repeatBuyers.toLocaleString()}</strong>
+                <small>{cohorts.repeatOrders.toLocaleString()} repeat orders</small>
+              </div>
+            </div>
+
+            <div className="dd-funnel">
+              <div className="dd-funnel-step">
+                <div className="dd-rate-label">
+                  <span>First-time purchases</span>
+                  <span className="mono">
+                    <strong>{formatCurrency(cohorts.newNetCents)}</strong>{' '}
+                    <span className="dd-muted">
+                      ({cohorts.newOrders} · {newSharePct}%)
+                    </span>
+                  </span>
+                </div>
+                <div className="phase2-track" aria-hidden="true">
+                  <span className="fill-emerald" style={{ width: `${cohorts.newNetCents > 0 ? Math.max(4, newSharePct) : 0}%` }} />
+                </div>
+              </div>
+              <div className="dd-funnel-step">
+                <div className="dd-rate-label">
+                  <span>Repeat &amp; renewal orders</span>
+                  <span className="mono">
+                    <strong>{formatCurrency(cohorts.repeatNetCents)}</strong>{' '}
+                    <span className="dd-muted">
+                      ({cohorts.repeatOrders} · {cohorts.repeatSharePct}%)
+                    </span>
+                  </span>
+                </div>
+                <div className="phase2-track" aria-hidden="true">
+                  <span className="fill-amber" style={{ width: `${cohorts.repeatNetCents > 0 ? Math.max(4, cohorts.repeatSharePct) : 0}%` }} />
+                </div>
+              </div>
+            </div>
+
+            {topLtv.length > 0 && (
+              <div className="ltv-block">
+                <div className="ltv-heading">Best links for repeat buyers &amp; value per buyer</div>
+                <div className="ltv-list">
+                  {topLtv.map((row) => (
+                    <button
+                      key={row.slug}
+                      type="button"
+                      className="ltv-row"
+                      onClick={() => onOpenLink(row.slug)}
+                    >
+                      <span className="mono ltv-slug truncate">/{row.slug}</span>
+                      <span className="ltv-meta mono">
+                        {formatCurrency(row.revenuePerBuyerCents)}/buyer · {row.repeatOrders} repeat ({row.repeatSharePct}%)
+                      </span>
+                      <span className="mono ltv-net">{formatCurrency(row.totalNetCents)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </>
         )}

@@ -12,6 +12,7 @@ import {
   type LedgerSort,
   type LinkPerfRow,
 } from '../analytics/insights.js';
+import { computeRoi, formatRoas, formatSignedCurrency } from '../analytics/phase3.js';
 
 interface LinksLedgerProps {
   rows: LinkPerfRow[];
@@ -36,6 +37,7 @@ const SORT_LABELS: Record<LedgerSort, string> = {
   buyRate: 'Buy rate',
   perClick: '$ / click',
   refundRate: 'Refunds',
+  roas: 'ROAS',
 };
 
 const MAX_ROWS = 25;
@@ -68,6 +70,7 @@ export function LinksLedger({
     const rec = linkMap.get(slug);
     return `${rec?.title ?? ''} ${rec?.url ?? ''}`;
   };
+  const roasFor = (row: LinkPerfRow) => computeRoi(row.netCents, linkMap.get(row.slug)?.costCents).roas;
   const visible = filterAndSortLedger(rows, {
     preset,
     sort,
@@ -75,6 +78,7 @@ export function LinksLedger({
     search,
     overallPerClickCents,
     titleFor,
+    roasFor,
   });
   const leakingCount = rows.filter((r) => leakReason(r, overallPerClickCents)).length;
   const sellingCount = rows.filter((r) => r.orders > 0).length;
@@ -205,6 +209,7 @@ export function LinksLedger({
             {visible.slice(0, MAX_ROWS).map((row) => {
               const record = linkMap.get(row.slug);
               const leak = leakReason(row, overallPerClickCents);
+              const roi = computeRoi(row.netCents, record?.costCents);
               return (
                 <button
                   key={row.slug}
@@ -217,6 +222,7 @@ export function LinksLedger({
                     <span className="mono truncate" style={{ display: 'block', fontSize: 13, fontWeight: 600, color: 'var(--ink)' }}>
                       /{row.slug}
                       {leak && <span className="leak-dot" title="Leaking traffic" />}
+                      {roi.roas !== null && <span className="roas-badge">{formatRoas(roi.roas)}</span>}
                     </span>
                     <span className="truncate" style={{ display: 'block', fontSize: 12, color: 'var(--ink-secondary)' }}>
                       {record?.title || record?.url || 'Short link'}
@@ -226,7 +232,14 @@ export function LinksLedger({
                   <span role="cell" className="num">{rateText(buyRate(row))}</span>
                   <span role="cell" className={`num ${leak ? 'num-leak' : ''}`}>{moneyText(perClickCents(row))}</span>
                   <span role="cell" className="num">{rateText(refundRate(row))}</span>
-                  <span role="cell" className="num num-strong">{formatCurrency(row.netCents)}</span>
+                  <span role="cell" className="num-stack">
+                    <span className="num num-strong">{formatCurrency(row.netCents)}</span>
+                    {roi.profitCents !== null && (
+                      <span className={`roi-profit mono ${roi.profitCents < 0 ? 'loss' : ''}`}>
+                        {formatSignedCurrency(roi.profitCents)} profit
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -236,6 +249,7 @@ export function LinksLedger({
             {visible.slice(0, MAX_ROWS).map((row) => {
               const record = linkMap.get(row.slug);
               const leak = leakReason(row, overallPerClickCents);
+              const roi = computeRoi(row.netCents, record?.costCents);
               return (
                 <button
                   key={row.slug}
@@ -253,14 +267,22 @@ export function LinksLedger({
                         {record?.title || record?.url || 'Short link'}
                       </span>
                     </span>
-                    <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: 'var(--emerald-ink)' }}>
-                      {formatCurrency(row.netCents)}
+                    <span style={{ textAlign: 'right' }}>
+                      <span className="mono" style={{ display: 'block', fontSize: 14, fontWeight: 700, color: 'var(--emerald-ink)' }}>
+                        {formatCurrency(row.netCents)}
+                      </span>
+                      {roi.profitCents !== null && (
+                        <span className={`roi-profit mono ${roi.profitCents < 0 ? 'loss' : ''}`}>
+                          {formatSignedCurrency(roi.profitCents)} profit
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span className="ledger-card-metrics mono">
                     <span>{row.clicks.toLocaleString()} clicks</span>
                     <span>{rateText(buyRate(row))} bought</span>
                     <span className={leak ? 'num-leak' : ''}>{moneyText(perClickCents(row))}/click</span>
+                    {roi.roas !== null && <span className="roas-inline">{formatRoas(roi.roas)} ROAS</span>}
                   </span>
                 </button>
               );

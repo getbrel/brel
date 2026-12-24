@@ -8,6 +8,7 @@ import type {
   AnalyticsSaleRecord,
   CustomDomainRecord,
   CustomerAttributionRecord,
+  DigestPreview,
   EngagementSummary,
   FolderRecord,
   GeoRules,
@@ -16,6 +17,7 @@ import type {
   QrStyleConfig,
   SaleLedgerRecord,
   SaleStatus,
+  SavedViewRecord,
   ShortLinkRecord,
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
@@ -27,6 +29,7 @@ import type {
 import { decryptSecret, encryptSecret, isCurrentSecretVersion } from './auth-crypto.js';
 import { handleAuthStoreRequest } from './auth-store.js';
 import { isProductionEnv } from './cf-access.js';
+import { computeDigestPreview, type DigestEventRow } from './digest.js';
 import { isReservedPlatformHost, normalizeHostname } from './registry.js';
 
 export interface BrelEnv extends BaseWorkerEnv {
@@ -154,6 +157,7 @@ interface LinkRow extends Record<string, SqlStorageValue> {
   promo_code: string | null;
   comments: string | null;
   folder_id: string | null;
+  cost_cents: number | null;
   clicks: number;
   leads: number;
   sales: number;
@@ -556,8 +560,19 @@ export class LinkWorkspaceDO {
     this.ensureColumn('links', 'ab_winner_index', 'INTEGER');
     this.ensureColumn('links', 'ab_started_at', 'TEXT');
     this.ensureColumn('links', 'ab_ended_at', 'TEXT');
+    this.ensureColumn('links', 'cost_cents', 'INTEGER');
+    this.ensureColumn('folders', 'cost_cents', 'INTEGER');
     this.ensureColumn('events', 'variant_index', 'INTEGER');
     this.ensureColumn('sales_records', 'variant_index', 'INTEGER');
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS saved_views (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        filters_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_events_variant ON events(link_id, variant_index)`);
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_sales_variant ON sales_records(link_id, variant_index)`);
 
@@ -1367,6 +1382,10 @@ export class LinkWorkspaceDO {
       promoCode: row.promo_code ?? null,
       comments: row.comments,
       folderId: row.folder_id,
+      costCents:
+        row.cost_cents !== null && row.cost_cents !== undefined && Number.isFinite(Number(row.cost_cents))
+          ? Number(row.cost_cents)
+          : null,
       tagIds,
       clicks: Number(row.clicks) || 0,
       leads: Number(row.leads) || 0,
@@ -1612,14 +1631,20 @@ export class LinkWorkspaceDO {
       const qrStyleObj = sanitizeQrStyle(body.qrStyle);
       const qrStyleJson = qrStyleObj ? JSON.stringify(qrStyleObj) : '{}';
       const abStartedAt = cleanVariants.length >= 2 ? now : null;
+      const costCents =
+        body.costCents === null || body.costCents === undefined || body.costCents === ''
+          ? null
+          : Number.isFinite(Number(body.costCents)) && Number(body.costCents) >= 0 && Number(body.costCents) <= 1_000_000_000
+            ? Math.round(Number(body.costCents))
+            : null;
 
       this.state.storage.sql.exec(
         `INSERT INTO links (
           id, domain, key, url, title, description, image, proxy, rewrite, do_index, archived,
           track_conversion, password_hash, expires_at, expired_url, ios, android, geo_json,
           test_variants_json, qr_style_json, ab_started_at, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
-          promo_code, comments, folder_id, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, ?, ?)`,
+          promo_code, comments, folder_id, cost_cents, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, ?, ?)`,
         id,
         domain,
         key,
@@ -1648,6 +1673,7 @@ export class LinkWorkspaceDO {
         promoCode,
         sanitizeStr(body.comments, 500),
         sanitizeStr(body.folderId, 64),
+        costCents,
         now,
         now,
       );
@@ -1738,6 +1764,14 @@ export class LinkWorkspaceDO {
         body.qrStyle !== undefined
           ? (body.qrStyle === null ? '{}' : JSON.stringify(sanitizeQrStyle(body.qrStyle) ?? {}))
           : (prev.qr_style_json ?? '{}');
+      const nextCostCents =
+        body.costCents !== undefined
+          ? body.costCents === null || body.costCents === ''
+            ? null
+            : Number.isFinite(Number(body.costCents)) && Number(body.costCents) >= 0 && Number(body.costCents) <= 1_000_000_000
+              ? Math.round(Number(body.costCents))
+              : null
+          : prev.cost_cents ?? null;
 
       this.state.storage.sql.exec(
         `UPDATE links SET
@@ -1746,7 +1780,7 @@ export class LinkWorkspaceDO {
           password_hash = ?, expires_at = ?, expired_url = ?, ios = ?, android = ?,
           geo_json = ?, test_variants_json = ?, qr_style_json = ?, ab_winner_index = ?, ab_started_at = ?, ab_ended_at = ?,
           utm_source = ?, utm_medium = ?, utm_campaign = ?,
-          utm_term = ?, utm_content = ?, promo_code = ?, comments = ?, folder_id = ?, updated_at = ?
+          utm_term = ?, utm_content = ?, promo_code = ?, comments = ?, folder_id = ?, cost_cents = ?, updated_at = ?
          WHERE id = ?`,
         nextKey,
         nextUrl,
@@ -1777,6 +1811,7 @@ export class LinkWorkspaceDO {
         nextPromoCode,
         body.comments !== undefined ? sanitizeStr(body.comments, 500) : prev.comments,
         body.folderId !== undefined ? sanitizeStr(body.folderId, 64) : prev.folder_id,
+        nextCostCents,
         now,
         id,
       );
@@ -1883,12 +1918,18 @@ export class LinkWorkspaceDO {
     }
 
     if (path === '/folders' && request.method === 'GET') {
-      const rows = this.state.storage.sql.exec(`SELECT id, name, description, access_level, created_at FROM folders ORDER BY name ASC`).toArray();
+      const rows = this.state.storage.sql
+        .exec(`SELECT id, name, description, access_level, cost_cents, created_at FROM folders ORDER BY name ASC`)
+        .toArray();
       const folders: FolderRecord[] = rows.map((r) => ({
         id: String(r.id),
         name: String(r.name),
         description: String(r.description),
         accessLevel: String(r.access_level) === 'read' ? 'read' : 'write',
+        costCents:
+          r.cost_cents !== null && r.cost_cents !== undefined && Number.isFinite(Number(r.cost_cents))
+            ? Number(r.cost_cents)
+            : null,
         createdAt: String(r.created_at),
       }));
       return Response.json({ ok: true, folders });
@@ -1899,20 +1940,73 @@ export class LinkWorkspaceDO {
       const name = sanitizeStr(body.name, 50);
       if (!name) return Response.json({ ok: false, message: 'Folder name required.' }, { status: 400 });
       const description = sanitizeStr(body.description, 200) ?? '';
+      const costCents =
+        body.costCents === null || body.costCents === undefined || body.costCents === ''
+          ? null
+          : Number.isFinite(Number(body.costCents)) && Number(body.costCents) >= 0 && Number(body.costCents) <= 1_000_000_000
+            ? Math.round(Number(body.costCents))
+            : null;
       const id = `fld_${generateRandomSlug(8)}`;
       const now = new Date().toISOString();
       try {
         this.state.storage.sql.exec(
-          `INSERT INTO folders (id, name, description, access_level, created_at) VALUES (?, ?, ?, 'write', ?)`,
+          `INSERT INTO folders (id, name, description, access_level, cost_cents, created_at) VALUES (?, ?, ?, 'write', ?, ?)`,
           id,
           name,
           description,
+          costCents,
           now,
         );
       } catch {
         return Response.json({ ok: false, message: 'Folder already exists.' }, { status: 409 });
       }
-      return Response.json({ ok: true, folder: { id, name, description, accessLevel: 'write', createdAt: now } }, { status: 201 });
+      return Response.json({ ok: true, folder: { id, name, description, accessLevel: 'write', costCents, createdAt: now } }, { status: 201 });
+    }
+
+    if (path.startsWith('/folders/') && request.method === 'PATCH') {
+      const id = path.slice('/folders/'.length);
+      const prev = this.state.storage.sql
+        .exec(`SELECT id, name, description, access_level, cost_cents, created_at FROM folders WHERE id = ? LIMIT 1`, id)
+        .toArray()[0];
+      if (!prev) return Response.json({ ok: false, message: 'Folder not found.' }, { status: 404 });
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nextName = body.name !== undefined ? sanitizeStr(body.name, 50) : String(prev.name);
+      if (!nextName) return Response.json({ ok: false, message: 'Folder name required.' }, { status: 400 });
+      const nextDesc = body.description !== undefined ? sanitizeStr(body.description, 200) ?? '' : String(prev.description ?? '');
+      const prevCost =
+        prev.cost_cents !== null && prev.cost_cents !== undefined && Number.isFinite(Number(prev.cost_cents))
+          ? Number(prev.cost_cents)
+          : null;
+      const nextCost =
+        body.costCents !== undefined
+          ? body.costCents === null || body.costCents === ''
+            ? null
+            : Number.isFinite(Number(body.costCents)) && Number(body.costCents) >= 0 && Number(body.costCents) <= 1_000_000_000
+              ? Math.round(Number(body.costCents))
+              : null
+          : prevCost;
+      try {
+        this.state.storage.sql.exec(
+          `UPDATE folders SET name = ?, description = ?, cost_cents = ? WHERE id = ?`,
+          nextName,
+          nextDesc,
+          nextCost,
+          id,
+        );
+      } catch {
+        return Response.json({ ok: false, message: 'Folder already exists.' }, { status: 409 });
+      }
+      return Response.json({
+        ok: true,
+        folder: {
+          id,
+          name: nextName,
+          description: nextDesc,
+          accessLevel: String(prev.access_level) === 'read' ? 'read' : 'write',
+          costCents: nextCost,
+          createdAt: String(prev.created_at),
+        } satisfies FolderRecord,
+      });
     }
 
     if (path.startsWith('/folders/') && request.method === 'DELETE') {
@@ -3762,28 +3856,159 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         if (str.includes('@')) return `buyer_${fnv1aHex(str.toLowerCase())}`;
         return str;
       };
-      const sales: AnalyticsSaleRecord[] = rows.map((r) => ({
+      // Compute lifetime buyer purchase sequence chronologically across kept orders.
+      const lostStatuses = new Set(['refunded', 'disputed', 'dispute_lost']);
+      const allChronRows = this.state.storage.sql
+        .exec(`SELECT id, customer_id, status FROM sales_records ORDER BY created_at ASC, id ASC`)
+        .toArray();
+      const buyerCounts = new Map<string, number>();
+      const orderNumberById = new Map<string, number>();
+      for (const cr of allChronRows) {
+        const sid = String(cr.id);
+        const bk = toBuyerKey(cr.customer_id);
+        const st = String(cr.status ?? '');
+        if (!bk || lostStatuses.has(st)) {
+          orderNumberById.set(sid, 1);
+          continue;
+        }
+        const nextNum = (buyerCounts.get(bk) ?? 0) + 1;
+        buyerCounts.set(bk, nextNum);
+        orderNumberById.set(sid, nextNum);
+      }
+      const sales: AnalyticsSaleRecord[] = rows.map((r) => {
+        const sid = String(r.id);
+        const orderNum = orderNumberById.get(sid) ?? 1;
+        return {
+          id: sid,
+          eventId: String(r.event_id),
+          linkId: String(r.link_id),
+          slug: String(r.slug),
+          buyerKey: toBuyerKey(r.customer_id),
+          clickId: String(r.click_id ?? ''),
+          invoiceId: String(r.invoice_id ?? ''),
+          paymentProcessor: String(r.payment_processor ?? 'stripe'),
+          shopifyOrderId: String(r.shopify_order_id ?? ''),
+          currency: String(r.currency ?? 'usd'),
+          grossAmountCents: Number(r.gross_amount_cents) || 0,
+          taxCents: Number(r.tax_cents) || 0,
+          netAmountCents: Number(r.net_amount_cents) || 0,
+          refundedCents: Number(r.refunded_cents) || 0,
+          effectiveCents: Number(r.effective_cents) || 0,
+          status: String(r.status) as SaleStatus,
+          attributionSource: String(r.attribution_source ?? ''),
+          buyerOrderNumber: orderNum,
+          isRepeatBuyer: orderNum >= 2,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+        };
+      });
+      return Response.json({ ok: true, count: sales.length, sales });
+    }
+
+    // ─── SAVED VIEWS (AGENCIES & REPEAT CHECKS) ───────────────────────────────
+    if (path === '/saved-views' && request.method === 'GET') {
+      const rows = this.state.storage.sql
+        .exec(`SELECT id, name, filters_json, created_at, updated_at FROM saved_views ORDER BY created_at DESC LIMIT 50`)
+        .toArray();
+      const views: SavedViewRecord[] = rows.map((r) => ({
         id: String(r.id),
-        eventId: String(r.event_id),
-        linkId: String(r.link_id),
-        slug: String(r.slug),
-        buyerKey: toBuyerKey(r.customer_id),
-        clickId: String(r.click_id ?? ''),
-        invoiceId: String(r.invoice_id ?? ''),
-        paymentProcessor: String(r.payment_processor ?? 'stripe'),
-        shopifyOrderId: String(r.shopify_order_id ?? ''),
-        currency: String(r.currency ?? 'usd'),
-        grossAmountCents: Number(r.gross_amount_cents) || 0,
-        taxCents: Number(r.tax_cents) || 0,
-        netAmountCents: Number(r.net_amount_cents) || 0,
-        refundedCents: Number(r.refunded_cents) || 0,
-        effectiveCents: Number(r.effective_cents) || 0,
-        status: String(r.status) as SaleStatus,
-        attributionSource: String(r.attribution_source ?? ''),
+        name: String(r.name),
+        filters: parseJsonSafe<Record<string, string>>(String(r.filters_json ?? '{}'), {}),
         createdAt: String(r.created_at),
         updatedAt: String(r.updated_at),
       }));
-      return Response.json({ ok: true, count: sales.length, sales });
+      return Response.json({ ok: true, views });
+    }
+
+    if (path === '/saved-views' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { name?: unknown; filters?: unknown };
+      const name = sanitizeStr(body.name, 60);
+      if (!name) return Response.json({ ok: false, message: 'Enter a name for this saved view.' }, { status: 400 });
+      const allowedFilterKeys = new Set([
+        'interval', 'slug', 'url', 'country', 'region', 'city', 'continent',
+        'device', 'browser', 'os', 'referer', 'utmSource', 'utmMedium',
+        'utmCampaign', 'colo', 'qr', 'folderId', 'tagId',
+      ]);
+      const cleanFilters: Record<string, string> = {};
+      if (body.filters && typeof body.filters === 'object' && !Array.isArray(body.filters)) {
+        for (const [k, v] of Object.entries(body.filters as Record<string, unknown>)) {
+          if (allowedFilterKeys.has(k) && typeof v === 'string' && v.trim()) {
+            cleanFilters[k] = v.trim().slice(0, 180);
+          }
+        }
+      }
+      const id = `svw_${generateRandomSlug(8)}`;
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `INSERT INTO saved_views (id, name, filters_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        id,
+        name,
+        JSON.stringify(cleanFilters),
+        now,
+        now,
+      );
+      return Response.json(
+        { ok: true, view: { id, name, filters: cleanFilters, createdAt: now, updatedAt: now } satisfies SavedViewRecord },
+        { status: 201 },
+      );
+    }
+
+    if (path.startsWith('/saved-views/') && request.method === 'DELETE') {
+      const id = path.slice('/saved-views/'.length);
+      this.state.storage.sql.exec(`DELETE FROM saved_views WHERE id = ?`, id);
+      return Response.json({ ok: true });
+    }
+
+    // ─── MONDAY MORNING WEEKLY DIGEST ─────────────────────────────────────────
+    const buildDigestState = (): { enabled: boolean; email: string; lastSentWeek: string; preview: DigestPreview } => {
+      const enabled = this.getSetting('digest_enabled') === '1';
+      const email = this.getSetting('digest_email');
+      const lastSentWeek = this.getSetting('digest_last_sent_week');
+      const cutoffIso = new Date(Date.now() - 14 * 86_400_000).toISOString();
+      const rows = this.state.storage.sql
+        .exec(
+          `SELECT event_type, slug, timestamp, device, sale_status, sale_amount_cents
+           FROM events WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 5000`,
+          cutoffIso,
+        )
+        .toArray();
+      const digestEvents: DigestEventRow[] = rows.map((r) => ({
+        eventType: String(r.event_type ?? ''),
+        slug: String(r.slug ?? ''),
+        timestamp: String(r.timestamp ?? ''),
+        device: String(r.device ?? ''),
+        saleStatus: String(r.sale_status ?? ''),
+        saleAmountCents: Number(r.sale_amount_cents) || 0,
+      }));
+      return { enabled, email, lastSentWeek, preview: computeDigestPreview(digestEvents) };
+    };
+
+    if (path === '/digest/settings' && request.method === 'GET') {
+      return Response.json({ ok: true, ...buildDigestState() });
+    }
+
+    if (path === '/digest/settings' && request.method === 'PUT') {
+      const body = (await request.json().catch(() => ({}))) as { enabled?: unknown; email?: unknown };
+      const enabled = Boolean(body.enabled);
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
+      if (enabled && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return Response.json({ ok: false, message: 'Enter a valid email address for the weekly summary.' }, { status: 400 });
+      }
+      this.setSetting('digest_enabled', enabled ? '1' : '0');
+      if (email) this.setSetting('digest_email', email);
+      return Response.json({ ok: true, ...buildDigestState() });
+    }
+
+    if (path === '/digest/preview' && request.method === 'POST') {
+      return Response.json({ ok: true, ...buildDigestState() });
+    }
+
+    if (path === '/digest/mark-sent' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { week?: string };
+      if (typeof body.week === 'string' && body.week.trim()) {
+        this.setSetting('digest_last_sent_week', body.week.trim().slice(0, 16));
+      }
+      return Response.json({ ok: true });
     }
 
     if (path === '/analytics/summary' && request.method === 'GET') {

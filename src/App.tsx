@@ -9,6 +9,7 @@ import {
   fetchLinks,
   fetchMe,
   fetchSales,
+  fetchSavedViews,
   fetchTags,
   fetchUtmTemplates,
   formatShortLinkDisplay,
@@ -21,6 +22,7 @@ import {
   type CustomDomainRecord,
   type FolderRecord,
   type OAuthProvidersInfo,
+  type SavedViewRecord,
   type SessionUser,
   type ShortLinkRecord,
   type TagRecord,
@@ -92,6 +94,8 @@ function AuthenticatedApp() {
   const [agentKeys, setAgentKeys] = useState<AgentKeyRecord[]>([]);
   const [events, setEvents] = useState<AnalyticsEventRecord[]>([]);
   const [sales, setSales] = useState<AnalyticsSaleRecord[]>([]);
+  const [savedViews, setSavedViews] = useState<SavedViewRecord[]>([]);
+  const [initialInspectSlug, setInitialInspectSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [datasetVersion, setDatasetVersion] = useState(0);
 
@@ -135,7 +139,7 @@ function AuthenticatedApp() {
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
     try {
-      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls] = await Promise.all([
+      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls, svws] = await Promise.all([
         fetchLinks(),
         fetchDomains().catch(() => ({ domains: [], cnameTarget: 'cname.brel.cc' })),
         fetchBillingStatus().catch(() => null),
@@ -145,6 +149,7 @@ function AuthenticatedApp() {
         fetchAgentKeys(),
         fetchEvents(3500),
         fetchSales(2000).catch(() => []),
+        fetchSavedViews().catch(() => []),
       ]);
       setLinks(lnks);
       setDomains(domRes.domains);
@@ -156,6 +161,7 @@ function AuthenticatedApp() {
       setAgentKeys(keys);
       setEvents(evts);
       setSales(sls);
+      setSavedViews(svws);
       await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
       setDatasetVersion((v) => v + 1);
     } catch (err) {
@@ -196,6 +202,20 @@ function AuthenticatedApp() {
     const shopifyErr = params.get('shopify_error');
     const shopifyOk = params.get('shopify');
     const tab = params.get('tab');
+    const intervalParam = params.get('interval');
+    const inspectParam = params.get('inspect');
+
+    if (intervalParam && ['24h', '7d', '30d', '90d', 'all'].includes(intervalParam)) {
+      setFilters((prev) => ({ ...prev, interval: intervalParam as AnalyticsFilters['interval'] }));
+    }
+    if (inspectParam) {
+      setActivePage('engagement');
+      setAnalyticsTab('overview');
+      setInitialInspectSlug(inspectParam.replace(/^\/+/, ''));
+    }
+    if (intervalParam || inspectParam) {
+      window.history.replaceState({}, '', '/');
+    }
 
     if (authErr) {
       setInitialAuthError(authErr);
@@ -273,6 +293,7 @@ function AuthenticatedApp() {
     setLinks([]);
     setEvents([]);
     setSales([]);
+    setSavedViews([]);
     setBilling(null);
     setStepUpRequest(null);
     if (res.redirectUrl) window.location.assign(res.redirectUrl);
@@ -444,6 +465,11 @@ function AuthenticatedApp() {
               sales={sales}
               folders={folders}
               tags={tags}
+              savedViews={savedViews}
+              onSavedViewsChanged={setSavedViews}
+              initialInspectSlug={initialInspectSlug}
+              onConsumedInspectSlug={() => setInitialInspectSlug(null)}
+              onOpenDigestSettings={() => setAccountTab('settings')}
               hasActiveDomain={Boolean(activeDefaultDomain)}
               loading={loading}
               showWalkthroughBanner={!walkthroughDismissed}

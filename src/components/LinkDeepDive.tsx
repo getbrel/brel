@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, Filter, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, Filter, Share2, X } from 'lucide-react';
 import type { AnalyticsEventRecord, AnalyticsSaleRecord, ShortLinkRecord } from '../api.js';
 import {
   buildFunnel,
@@ -26,6 +26,15 @@ import {
   type MoneyWaterfall,
   type TimeToPurchaseResult,
 } from '../analytics/phase2.js';
+import {
+  computeRoi,
+  EMPTY_COHORTS,
+  formatCentsInput,
+  formatRoas,
+  formatSignedCurrency,
+  parseDollarsToCents,
+  type BuyerCohortSummary,
+} from '../analytics/phase3.js';
 import { duckDbEngine, type AnalyticsFilters } from '../duckdb/engine.js';
 
 interface LinkDeepDiveProps {
@@ -38,6 +47,8 @@ interface LinkDeepDiveProps {
   overallPerClickCents: number | null;
   onClose: () => void;
   onSaveDestination: (url: string) => Promise<boolean>;
+  onSaveCost?: (costCents: number | null) => Promise<boolean>;
+  onOpenSponsorReport?: () => void;
   onFilterToLink: () => void;
 }
 
@@ -50,6 +61,7 @@ interface DeepDiveData {
   qr: RateRow[];
   waterfall: MoneyWaterfall;
   lag: TimeToPurchaseResult;
+  cohorts: BuyerCohortSummary;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -100,6 +112,8 @@ export function LinkDeepDive({
   overallPerClickCents,
   onClose,
   onSaveDestination,
+  onSaveCost,
+  onOpenSponsorReport,
   onFilterToLink,
 }: LinkDeepDiveProps) {
   const [data, setData] = useState<DeepDiveData | null>(null);
@@ -107,12 +121,17 @@ export function LinkDeepDive({
   const [destUrl, setDestUrl] = useState(linkRecord?.url ?? '');
   const [editingDest, setEditingDest] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [costDraft, setCostDraft] = useState(formatCentsInput(linkRecord?.costCents));
+  const [editingCost, setEditingCost] = useState(false);
+  const [savingCost, setSavingCost] = useState(false);
 
   useEffect(() => {
     setDestUrl(linkRecord?.url ?? '');
     setEditingDest(false);
+    setCostDraft(formatCentsInput(linkRecord?.costCents));
+    setEditingCost(false);
     setExpandedOrderId(null);
-  }, [slug, linkRecord?.url]);
+  }, [slug, linkRecord?.url, linkRecord?.costCents]);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,9 +146,10 @@ export function LinkDeepDive({
       duckDbEngine.getQrSplit(f),
       duckDbEngine.getMoneyWaterfall(f),
       duckDbEngine.getTimeToPurchase(f),
+      duckDbEngine.getBuyerCohorts(f),
     ])
-      .then(([totals, prior, devices, systems, cities, qr, waterfall, lag]) => {
-        if (!cancelled) setData({ totals, prior, devices, systems, cities, qr, waterfall, lag });
+      .then(([totals, prior, devices, systems, cities, qr, waterfall, lag, cohorts]) => {
+        if (!cancelled) setData({ totals, prior, devices, systems, cities, qr, waterfall, lag, cohorts });
       })
       .catch(() => {
         if (!cancelled) {
@@ -142,6 +162,7 @@ export function LinkDeepDive({
             qr: [],
             waterfall: EMPTY_WATERFALL,
             lag: EMPTY_LAG,
+            cohorts: EMPTY_COHORTS,
           });
         }
       });
@@ -189,6 +210,16 @@ export function LinkDeepDive({
   const wfRefunds = wf.refundedCents + wf.disputedCents;
   const lag = data?.lag ?? EMPTY_LAG;
   const maxLagCount = Math.max(...lag.buckets.map((b) => b.count), 0);
+  const roi = computeRoi(totals.netCents, linkRecord?.costCents);
+  const cohorts = data?.cohorts ?? EMPTY_COHORTS;
+
+  async function handleSaveCost(nextCents: number | null) {
+    if (!onSaveCost) return;
+    setSavingCost(true);
+    const ok = await onSaveCost(nextCents);
+    setSavingCost(false);
+    if (ok) setEditingCost(false);
+  }
 
   async function handleSave() {
     if (!destUrl.trim()) return;
@@ -275,6 +306,113 @@ export function LinkDeepDive({
                     <div className="dd-wf-cell net">
                       <span>Net</span>
                       <strong className="mono">{formatCurrency(wf.netKeptCents)}</strong>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {linkRecord && onSaveCost && (
+                <section className="dd-section" id="dd-roi-card">
+                  <div className="dd-section-head">
+                    <h3>Creator fee &amp; return</h3>
+                    {!editingCost && (
+                      <button
+                        type="button"
+                        id="dd-edit-fee-btn"
+                        className="btn btn-ghost btn-sm"
+                        style={{ minHeight: 28, padding: '2px 8px' }}
+                        onClick={() => {
+                          setCostDraft(formatCentsInput(linkRecord.costCents));
+                          setEditingCost(true);
+                        }}
+                      >
+                        {roi.costCents !== null ? 'Edit fee' : 'Add fee'}
+                      </button>
+                    )}
+                  </div>
+                  {editingCost ? (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        id="dd-fee-input"
+                        className="input mono"
+                        inputMode="decimal"
+                        style={{ width: 120, padding: '7px 10px', fontSize: 13 }}
+                        value={costDraft}
+                        onChange={(e) => setCostDraft(e.target.value)}
+                        placeholder="$ fee"
+                        aria-label="Creator or promo fee in dollars"
+                      />
+                      <button
+                        type="button"
+                        id="dd-fee-save-btn"
+                        className="btn btn-primary btn-sm"
+                        disabled={savingCost}
+                        onClick={() => void handleSaveCost(parseDollarsToCents(costDraft))}
+                      >
+                        {savingCost ? 'Saving…' : 'Save'}
+                      </button>
+                      {linkRecord.costCents !== null && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={savingCost}
+                          onClick={() => void handleSaveCost(null)}
+                        >
+                          Clear
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setEditingCost(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : roi.costCents !== null ? (
+                    <div className="dd-roi-grid">
+                      <div className="dd-wf-cell">
+                        <span>Fee</span>
+                        <strong className="mono">{formatCurrency(roi.costCents)}</strong>
+                      </div>
+                      <div className="dd-wf-cell net">
+                        <span>ROAS</span>
+                        <strong className="mono">{formatRoas(roi.roas)}</strong>
+                      </div>
+                      <div className="dd-wf-cell">
+                        <span>Net profit</span>
+                        <strong
+                          className="mono"
+                          style={{ color: (roi.profitCents ?? 0) < 0 ? 'var(--danger-ink)' : 'var(--emerald-ink)' }}
+                        >
+                          {formatSignedCurrency(roi.profitCents ?? 0)}
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="dd-empty">Add an optional creator or promo fee to see ROAS and net profit here.</p>
+                  )}
+                </section>
+              )}
+
+              {cohorts.totalOrders > 0 && (
+                <section className="dd-section" id="dd-cohorts-card">
+                  <div className="dd-section-head">
+                    <h3>New vs. repeat buyers</h3>
+                    <span className="pill-yes mono">{cohorts.repeatSharePct}% repeat</span>
+                  </div>
+                  <div className="dd-roi-grid">
+                    <div className="dd-wf-cell">
+                      <span>1st-time</span>
+                      <strong className="mono">{formatCurrency(cohorts.newNetCents)}</strong>
+                    </div>
+                    <div className="dd-wf-cell">
+                      <span>Repeat</span>
+                      <strong className="mono">{formatCurrency(cohorts.repeatNetCents)}</strong>
+                    </div>
+                    <div className="dd-wf-cell net">
+                      <span>Avg / buyer</span>
+                      <strong className="mono">{formatCurrency(cohorts.revenuePerBuyerCents)}</strong>
                     </div>
                   </div>
                 </section>
@@ -381,6 +519,9 @@ export function LinkDeepDive({
                             <div style={{ minWidth: 0, textAlign: 'left' }}>
                               <div className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)' }}>
                                 {s.paymentProcessor === 'shopify' ? 'Shopify' : 'Stripe'} · {orderRef}
+                                <span className={`order-cohort-pill ${s.isRepeatBuyer ? 'repeat' : ''}`}>
+                                  {s.isRepeatBuyer ? `Repeat #${s.buyerOrderNumber}` : '1st order'}
+                                </span>
                               </div>
                               <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
                                 {RECOVERY_LABELS[normalizeRecoveryBucket(s.attributionSource)]}
@@ -474,10 +615,20 @@ export function LinkDeepDive({
           )}
         </div>
 
-        <footer className="dd-footer">
+        <footer className="dd-footer" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onFilterToLink}>
-            <Filter size={14} /> Show whole dashboard for this link
+            <Filter size={14} /> Filter dashboard
           </button>
+          {linkRecord && onOpenSponsorReport && (
+            <button
+              type="button"
+              id="dd-share-sponsor-btn"
+              className="btn btn-primary btn-sm"
+              onClick={onOpenSponsorReport}
+            >
+              <Share2 size={14} /> Share sponsor report
+            </button>
+          )}
         </footer>
       </aside>
     </div>

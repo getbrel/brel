@@ -7,11 +7,14 @@ import {
   deleteFolder,
   deleteTag,
   deleteUtmTemplate,
+  updateFolder,
   type FolderRecord,
   type ShortLinkRecord,
   type TagRecord,
   type UtmTemplateRecord,
 } from '../api.js';
+import { formatCurrency } from '../analytics/insights.js';
+import { formatCentsInput, parseDollarsToCents } from '../analytics/phase3.js';
 
 const TAG_SWATCHES = ['#141413', '#0F5132', '#92400E', '#57554F', '#991B1B', '#8A877E'];
 
@@ -38,6 +41,9 @@ export function LibraryView({
 
   const [folderName, setFolderName] = useState('');
   const [folderDesc, setFolderDesc] = useState('');
+  const [folderCost, setFolderCost] = useState('');
+  const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
+  const [editingFeeVal, setEditingFeeVal] = useState('');
 
   const [tagName, setTagName] = useState('');
   const [tagColor, setTagColor] = useState(TAG_SWATCHES[0]!);
@@ -50,11 +56,20 @@ export function LibraryView({
   async function handleAddFolder(e: FormEvent) {
     e.preventDefault();
     if (!folderName.trim()) return;
-    await createFolder(folderName.trim(), folderDesc.trim());
+    await createFolder(folderName.trim(), folderDesc.trim(), parseDollarsToCents(folderCost));
     setFolderName('');
     setFolderDesc('');
+    setFolderCost('');
     await onReload();
     onToast('Folder created');
+  }
+
+  async function handleSaveFolderFee(id: string) {
+    await updateFolder(id, { costCents: parseDollarsToCents(editingFeeVal) });
+    setEditingFeeId(null);
+    setEditingFeeVal('');
+    await onReload();
+    onToast('Updated folder fee');
   }
 
   async function handleAddTag(e: FormEvent) {
@@ -163,6 +178,19 @@ export function LibraryView({
                   />
                 </div>
               </div>
+              <div className="field-group" style={{ maxWidth: 280 }}>
+                <label className="field-label" htmlFor="folder-cost-input">
+                  Campaign or retainer fee ($, optional)
+                </label>
+                <input
+                  id="folder-cost-input"
+                  className="input mono"
+                  inputMode="decimal"
+                  placeholder="e.g. 500"
+                  value={folderCost}
+                  onChange={(e) => setFolderCost(e.target.value)}
+                />
+              </div>
               <button type="submit" className="btn btn-primary btn-sm" style={{ justifySelf: 'start' }}>
                 <Plus size={14} /> Add Folder
               </button>
@@ -219,7 +247,46 @@ export function LibraryView({
                             </div>
                           </div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                          {editingFeeId === f.id ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <input
+                                className="input mono"
+                                inputMode="decimal"
+                                style={{ width: 92, minHeight: 30, padding: '4px 8px', fontSize: 12.5 }}
+                                value={editingFeeVal}
+                                onChange={(e) => setEditingFeeVal(e.target.value)}
+                                placeholder="$ fee"
+                                aria-label={`Fee for ${f.name}`}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => void handleSaveFolderFee(f.id)}
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => setEditingFeeId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className={f.costCents && f.costCents > 0 ? 'pill-yes mono' : 'pill-neutral'}
+                              style={{ border: f.costCents && f.costCents > 0 ? undefined : '1px solid var(--line-strong)', cursor: 'pointer' }}
+                              onClick={() => {
+                                setEditingFeeId(f.id);
+                                setEditingFeeVal(formatCentsInput(f.costCents));
+                              }}
+                            >
+                              {f.costCents && f.costCents > 0 ? `${formatCurrency(f.costCents)} fee` : 'Set fee'}
+                            </button>
+                          )}
                           <span className="pill-neutral tabular">
                             {count} {count === 1 ? 'link' : 'links'}
                           </span>

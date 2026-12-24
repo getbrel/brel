@@ -339,11 +339,13 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
   const nowIso = new Date(now).toISOString();
 
   for (const folder of SEED_PLAN.folders) {
+    const costCents = folder.id === 'fld_qr' ? 15000 : null;
     sql.exec(
-      `INSERT INTO folders (id, name, description, access_level, created_at) VALUES (?, ?, ?, 'write', ?)`,
+      `INSERT INTO folders (id, name, description, access_level, cost_cents, created_at) VALUES (?, ?, ?, 'write', ?, ?)`,
       folder.id,
       folder.name,
       folder.description,
+      costCents,
       nowIso,
     );
   }
@@ -381,13 +383,14 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
 
   for (const l of SEED_PLAN.links) {
     const createdAt = new Date(now - Math.floor(rand() * 25 + 5) * 86400_000).toISOString();
+    const costCents = l.id === 'lnk_youtube' ? 25000 : null;
     sql.exec(
       `INSERT INTO links (
         id, domain, key, url, title, description, image, proxy, rewrite, do_index, archived,
         track_conversion, password_hash, expires_at, expired_url, ios, android, geo_json,
         test_variants_json, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
-        promo_code, comments, folder_id, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 0, 0, 0, 0, NULL, ?, ?)`,
+        promo_code, comments, folder_id, cost_cents, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, 0, 0, 0, 0, NULL, ?, ?)`,
       l.id,
       domain,
       l.key,
@@ -407,6 +410,7 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
       l.promoCode ?? null,
       l.comments ?? null,
       l.folderId,
+      costCents,
       createdAt,
       nowIso,
     );
@@ -436,6 +440,7 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
   // Generate 1,100 realistic taps + signups/sales over 30 days
   const TOTAL_CLICKS = 1100;
   let totalEvents = 0;
+  const repeatCustomerPool: string[] = [];
 
   for (let i = 0; i < TOTAL_CLICKS; i += 1) {
     const link = pickWeighted(SEED_PLAN.links, rand);
@@ -493,7 +498,11 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
     if (clickTs > st.lastClicked) st.lastClicked = clickTs;
 
     if (link.trackConversion && rand() < link.leadRate) {
-      const custId = `cus_${generateRandomSlug(8)}`;
+      const reuseRepeat = repeatCustomerPool.length >= 6 && rand() < 0.24;
+      const custId = reuseRepeat
+        ? repeatCustomerPool[Math.floor(rand() * repeatCustomerPool.length)]!
+        : `cus_${generateRandomSlug(8)}`;
+      if (!reuseRepeat && repeatCustomerPool.length < 30) repeatCustomerPool.push(custId);
       const leadTs = new Date(Math.min(now, now - ageMs + Math.floor(rand() * 3600_000))).toISOString();
       sql.exec(
         `INSERT INTO events (

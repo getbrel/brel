@@ -62,6 +62,8 @@ function makeSale(over: Partial<AnalyticsSaleRecord> = {}): AnalyticsSaleRecord 
     effectiveCents: 10000,
     status: 'paid',
     attributionSource: 'click_cookie',
+    buyerOrderNumber: 1,
+    isRepeatBuyer: false,
     createdAt: '2026-12-20T14:00:00.000Z',
     updatedAt: '2026-12-20T14:00:00.000Z',
     ...over,
@@ -101,6 +103,7 @@ function makeLink(over: Partial<ShortLinkRecord> = {}): ShortLinkRecord {
     promoCode: null,
     comments: null,
     folderId: 'fld_1',
+    costCents: null,
     tagIds: ['tag_ig'],
     clicks: 0,
     leads: 0,
@@ -145,7 +148,7 @@ describe('alignComparisonSeries', () => {
 });
 
 describe('aggregateGroupRollup', () => {
-  const folders: FolderRecord[] = [{ id: 'fld_1', name: 'Instagram Reels', description: '', accessLevel: 'write', createdAt: '' }];
+  const folders: FolderRecord[] = [{ id: 'fld_1', name: 'Instagram Reels', description: '', accessLevel: 'write', costCents: null, createdAt: '' }];
   const tags: TagRecord[] = [{ id: 'tag_ig', name: 'IG', color: '#0f5132', createdAt: '' }];
   const links = [makeLink(), makeLink({ id: 'lnk_2', key: 'bio', folderId: null, tagIds: [], utmCampaign: null })];
   const events = [

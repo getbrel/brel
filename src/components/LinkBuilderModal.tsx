@@ -13,6 +13,7 @@ import {
   type TagRecord,
   type UtmTemplateRecord,
 } from '../api.js';
+import { formatCentsInput, parseDollarsToCents } from '../analytics/phase3.js';
 import { DEFAULT_QR_STYLE, QrStudioPanel } from './QrStudioPanel.js';
 
 interface LinkBuilderModalProps {
@@ -64,6 +65,7 @@ export function LinkBuilderModal({
   const [folderId, setFolderId] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [promoCode, setPromoCode] = useState('');
+  const [costDollars, setCostDollars] = useState('');
   const [trackConversion, setTrackConversion] = useState(true);
 
   const [utmSource, setUtmSource] = useState('');
@@ -98,6 +100,7 @@ export function LinkBuilderModal({
       setFolderId(editingLink.folderId ?? '');
       setSelectedTags(editingLink.tagIds ?? []);
       setPromoCode(editingLink.promoCode ?? '');
+      setCostDollars(formatCentsInput(editingLink.costCents));
       setTrackConversion(editingLink.trackConversion);
       setUtmSource(editingLink.utmSource ?? '');
       setUtmMedium(editingLink.utmMedium ?? '');
@@ -119,6 +122,7 @@ export function LinkBuilderModal({
       setFolderId('');
       setSelectedTags([]);
       setPromoCode('');
+      setCostDollars('');
       setTrackConversion(true);
       setUtmSource('');
       setUtmMedium('');
@@ -193,6 +197,7 @@ export function LinkBuilderModal({
         folderId: folderId || null,
         tagIds: selectedTags,
         promoCode: promoCode.trim().toUpperCase() || null,
+        costCents: parseDollarsToCents(costDollars),
         trackConversion,
         utmSource: utmSource.trim() || null,
         utmMedium: utmMedium.trim() || null,
@@ -387,6 +392,19 @@ export function LinkBuilderModal({
                         placeholder="Optional"
                       />
                     </div>
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="builder-cost-input">
+                      Creator or promo fee ($, optional)
+                    </label>
+                    <input
+                      id="builder-cost-input"
+                      className="input mono"
+                      inputMode="decimal"
+                      value={costDollars}
+                      onChange={(e) => setCostDollars(e.target.value)}
+                      placeholder="e.g. 250 — shows return & profit in Overview"
+                    />
                   </div>
                   {utmTemplates.length > 0 && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

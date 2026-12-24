@@ -111,6 +111,16 @@ export function ensureAuthSchema(sql: SqlStorage): void {
       reset_at INTEGER NOT NULL
     )
   `);
+
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS digest_subscriptions (
+      workspace_slug TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_sent_week TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    )
+  `);
 }
 
 function parseJsonArray<T>(raw: unknown): T[] {
@@ -1304,6 +1314,75 @@ export async function handleAuthStoreRequest(
       expires_at: session.expiresAt,
     });
     return Response.json({ ok: true, user, sessionToken: session.sessionToken, created });
+  }
+
+  if (path === '/auth-store/digest/sync' && request.method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as {
+      workspaceSlug?: string;
+      email?: string;
+      enabled?: boolean;
+    };
+    const workspaceSlug = String(body.workspaceSlug ?? '').trim().slice(0, 64);
+    const email = String(body.email ?? '').trim().toLowerCase().slice(0, 254);
+    const enabled = body.enabled ? 1 : 0;
+    if (!workspaceSlug || !/^[a-z0-9-]+$/i.test(workspaceSlug)) {
+      return Response.json({ ok: false, message: 'Invalid workspace.' }, { status: 400 });
+    }
+    if (enabled === 1 && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return Response.json({ ok: false, message: 'Enter a valid email address.' }, { status: 400 });
+    }
+    const nowIso = new Date().toISOString();
+    sql.exec(
+      `INSERT INTO digest_subscriptions (workspace_slug, email, enabled, last_sent_week, updated_at)
+       VALUES (?, ?, ?, '', ?)
+       ON CONFLICT(workspace_slug) DO UPDATE SET email = excluded.email, enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      workspaceSlug,
+      email,
+      enabled,
+      nowIso,
+    );
+    return Response.json({ ok: true });
+  }
+
+  if (path === '/auth-store/digest/due' && request.method === 'GET') {
+    const week = String(url.searchParams.get('week') ?? '').trim().slice(0, 16);
+    if (!week) {
+      return Response.json({ ok: false, message: 'Week required.' }, { status: 400 });
+    }
+    const rows = sql
+      .exec(
+        `SELECT workspace_slug, email, last_sent_week
+         FROM digest_subscriptions
+         WHERE enabled = 1 AND last_sent_week != ? AND email != ''
+         ORDER BY updated_at ASC
+         LIMIT 100`,
+        week,
+      )
+      .toArray();
+    return Response.json({
+      ok: true,
+      subscriptions: rows.map((r) => ({
+        workspaceSlug: String(r.workspace_slug),
+        email: String(r.email),
+        lastSentWeek: String(r.last_sent_week ?? ''),
+      })),
+    });
+  }
+
+  if (path === '/auth-store/digest/mark-sent' && request.method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { workspaceSlug?: string; week?: string };
+    const workspaceSlug = String(body.workspaceSlug ?? '').trim().slice(0, 64);
+    const week = String(body.week ?? '').trim().slice(0, 16);
+    if (!workspaceSlug || !week) {
+      return Response.json({ ok: false, message: 'workspaceSlug and week required.' }, { status: 400 });
+    }
+    sql.exec(
+      `UPDATE digest_subscriptions SET last_sent_week = ?, updated_at = ? WHERE workspace_slug = ?`,
+      week,
+      new Date().toISOString(),
+      workspaceSlug,
+    );
+    return Response.json({ ok: true });
   }
 
   return Response.json({ ok: false, code: 'NOT_FOUND', message: 'Auth store route not found.' }, { status: 404 });

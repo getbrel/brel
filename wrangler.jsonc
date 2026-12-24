@@ -43,6 +43,9 @@
       "vars": {
         "APP_NAME": "Brel",
         "APP_ENV": "production"
+      },
+      "triggers": {
+        "crons": ["0 13 * * MON"]
       }
     }
   }
