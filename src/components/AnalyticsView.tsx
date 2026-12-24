@@ -8,6 +8,23 @@ import {
   type ShortLinkRecord,
 } from '../api.js';
 import {
+  buildKpis,
+  buyRate,
+  deriveInsights,
+  EMPTY_TOTALS,
+  formatCurrency,
+  formatPct,
+  getPriorRange,
+  perClickCents,
+  priorLabel,
+  type Insight,
+  type LedgerPreset,
+  type LedgerSort,
+  type LinkPerfRow,
+  type PeriodTotals,
+  type RateRow,
+} from '../analytics/insights.js';
+import {
   duckDbEngine,
   type AnalyticsFilters,
   type BreakdownDimension,
@@ -18,6 +35,8 @@ import {
   type TimeSeriesPoint,
 } from '../duckdb/engine.js';
 import { EventsView } from './EventsView.js';
+import { LinkDeepDive } from './LinkDeepDive.js';
+import { LinksLedger } from './LinksLedger.js';
 
 interface AnalyticsViewProps {
   userName?: string;
@@ -59,16 +78,24 @@ const FILTER_LABELS: Record<string, string> = {
   city: 'City',
   referer: 'Source',
   device: 'Device',
+  browser: 'Browser',
+  os: 'Phone/computer system',
   slug: 'Link',
+  qr: 'QR',
+  utmSource: 'Campaign source',
+  utmMedium: 'Campaign medium',
+  utmCampaign: 'Campaign',
 };
 
-function formatMatchReason(src: string): string {
-  const s = (src || '').toLowerCase();
-  if (s.includes('promo') || s.includes('discount') || s.includes('coupon')) return 'discount code';
-  if (s.includes('lead') || s.includes('customer') || s.includes('sub')) return 'returning buyer';
-  if (s.includes('click') || s.includes('cookie')) return 'link click';
-  return src.replace(/_/g, ' ');
-}
+type RateTab = 'device' | 'os' | 'browser';
+
+const RATE_TAB_LABELS: Record<RateTab, string> = {
+  device: 'Devices',
+  os: 'Systems',
+  browser: 'Browsers',
+};
+
+const MIN_RATE_CLICKS = 5;
 
 function niceCeiling(rawMax: number): number {
   if (rawMax <= 4) return 4;
@@ -95,13 +122,6 @@ function formatAxisVal(metric: MetricTab, val: number): string {
     return dollars >= 1000 ? `$${(dollars / 1000).toFixed(dollars % 1000 === 0 ? 0 : 1)}k` : `$${dollars}`;
   }
   return val >= 1000 ? `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k` : String(Math.round(val));
-}
-
-function formatCurrency(cents: number): string {
-  return `$${(cents / 100).toLocaleString(undefined, {
-    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  })}`;
 }
 
 function triggerDownload(filename: string, content: BlobPart, mime: string) {
@@ -143,13 +163,22 @@ export function AnalyticsView({
   const [sourceTab, setSourceTab] = useState<BreakdownDimension>('referer');
   const [geoRows, setGeoRows] = useState<BreakdownRow[]>([]);
   const [sourceRows, setSourceRows] = useState<BreakdownRow[]>([]);
-  const [linkRows, setLinkRows] = useState<BreakdownRow[]>([]);
-
   const [salesLedger, setSalesLedger] = useState<SaleLedgerRecord[]>([]);
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
-  const [hotSwapOpen, setHotSwapOpen] = useState(false);
-  const [hotSwapUrl, setHotSwapUrl] = useState('');
-  const [savingSwap, setSavingSwap] = useState(false);
+
+  // Phase 1: period comparison, link ledger, buy rates, insights, deep-dive.
+  const [periodTotals, setPeriodTotals] = useState<PeriodTotals>(EMPTY_TOTALS);
+  const [priorTotals, setPriorTotals] = useState<PeriodTotals | null>(null);
+  const [linkPerf, setLinkPerf] = useState<LinkPerfRow[]>([]);
+  const [deviceRates, setDeviceRates] = useState<RateRow[]>([]);
+  const [rateTab, setRateTab] = useState<RateTab>('device');
+  const [rateRows, setRateRows] = useState<RateRow[]>([]);
+  const [qrRows, setQrRows] = useState<RateRow[]>([]);
+  const [ledgerPreset, setLedgerPreset] = useState<LedgerPreset>('all');
+  const [ledgerSort, setLedgerSort] = useState<LedgerSort>('net');
+  const [ledgerDir, setLedgerDir] = useState<'asc' | 'desc'>('desc');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [deepDiveSlug, setDeepDiveSlug] = useState<string | null>(null);
+  const [insightsExpanded, setInsightsExpanded] = useState(false);
 
   const linkMap = useMemo(() => {
     const map = new Map<string, ShortLinkRecord>();
@@ -159,22 +188,48 @@ export function AnalyticsView({
 
   const loadAnalytics = useCallback(async () => {
     const saleUnit = metric === 'sales' ? 'saleAmount' : 'sales';
-    const [overview, geo, sources, topLinks] = await Promise.all([
+    const [overview, geo, sources] = await Promise.all([
       duckDbEngine.getOverviewAndSeries(filters),
       duckDbEngine.getDimensionBreakdown(geoTab, metric, saleUnit, filters, 8),
       duckDbEngine.getDimensionBreakdown(sourceTab, metric, saleUnit, filters, 8),
-      duckDbEngine.getDimensionBreakdown('slug', 'sales', 'saleAmount', filters, 10),
     ]);
     setTotals(overview.totals);
     setSeries(overview.series);
     setGeoRows(geo.rows);
     setSourceRows(sources.rows);
-    setLinkRows(topLinks.rows);
   }, [filters, geoTab, sourceTab, metric]);
+
+  const loadPerformance = useCallback(async () => {
+    const priorRange = getPriorRange(filters.interval);
+    const [cur, prior, perf, devices, qr] = await Promise.all([
+      duckDbEngine.getPeriodTotals(filters),
+      priorRange ? duckDbEngine.getPeriodTotals(filters, priorRange) : Promise.resolve(null),
+      duckDbEngine.getLinkPerformance(filters),
+      duckDbEngine.getBuyRates('device', filters, 6),
+      duckDbEngine.getQrSplit(filters),
+    ]);
+    setPeriodTotals(cur);
+    setPriorTotals(prior);
+    setLinkPerf(perf);
+    setDeviceRates(devices);
+    setQrRows(qr);
+  }, [filters]);
+
+  const loadRates = useCallback(async () => {
+    setRateRows(await duckDbEngine.getBuyRates(rateTab, filters, 6));
+  }, [filters, rateTab]);
 
   useEffect(() => {
     void loadAnalytics();
   }, [loadAnalytics, datasetVersion]);
+
+  useEffect(() => {
+    void loadPerformance().catch(() => {});
+  }, [loadPerformance, datasetVersion]);
+
+  useEffect(() => {
+    void loadRates().catch(() => {});
+  }, [loadRates, datasetVersion]);
 
   useEffect(() => {
     fetchConversionsLedger()
@@ -182,24 +237,22 @@ export function AnalyticsView({
       .catch(() => {});
   }, [datasetVersion]);
 
-  useEffect(() => {
-    if (!selectedSlug && linkRows.length > 0) {
-      setSelectedSlug(linkRows[0]!.key);
+  const overallPerClick = perClickCents(periodTotals);
+  const kpis = useMemo(() => buildKpis(periodTotals, priorTotals), [periodTotals, priorTotals]);
+  const insights = useMemo(
+    () => deriveInsights({ totals: periodTotals, links: linkPerf, devices: deviceRates }),
+    [periodTotals, linkPerf, deviceRates],
+  );
+  const compareLabel = priorLabel(filters.interval);
+  const closeDeepDive = useCallback(() => setDeepDiveSlug(null), []);
+
+  function handleInsight(insight: Insight) {
+    if (insight.action.type === 'open-link') {
+      setDeepDiveSlug(insight.action.slug);
+    } else {
+      onChangeFilters({ ...filters, device: insight.action.value });
     }
-  }, [linkRows, selectedSlug]);
-
-  const epcCents = totals.clicks > 0 ? Math.round(totals.saleAmountCents / totals.clicks) : 0;
-  const aovCents = totals.sales > 0 ? Math.round(totals.saleAmountCents / totals.sales) : 0;
-  const conversionPct = totals.clicks > 0 ? ((totals.sales / totals.clicks) * 100).toFixed(1) : '0.0';
-
-  const topLinkRow = linkRows[0];
-  const topLinkRevShare =
-    topLinkRow && totals.saleAmountCents > 0
-      ? Math.round((topLinkRow.saleAmountCents / totals.saleAmountCents) * 100)
-      : 0;
-  const topLinkEpc =
-    topLinkRow && topLinkRow.clicks > 0 ? Math.round(topLinkRow.saleAmountCents / topLinkRow.clicks) : 0;
-  const topSourceRow = sourceRows[0];
+  }
 
   const activeFilterEntries = Object.entries(filters).filter(
     ([k, v]) => k !== 'interval' && Boolean(v),
@@ -223,20 +276,17 @@ export function AnalyticsView({
     }
   }
 
-  async function handleSaveHotSwap() {
-    if (!selectedSlug || !hotSwapUrl.trim()) return;
-    const record = linkMap.get(selectedSlug);
-    if (!record) return;
-    setSavingSwap(true);
+  async function handleSaveDestination(slug: string, url: string): Promise<boolean> {
+    const record = linkMap.get(slug);
+    if (!record) return false;
     try {
-      await updateLink(record.id, { url: hotSwapUrl.trim() });
-      setHotSwapOpen(false);
+      await updateLink(record.id, { url });
       await onReload();
-      onToast(`Updated where ${selectedSlug} sends visitors`);
+      onToast(`Updated where /${slug} sends visitors`);
+      return true;
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not update destination');
-    } finally {
-      setSavingSwap(false);
+      return false;
     }
   }
 
@@ -273,14 +323,61 @@ export function AnalyticsView({
   const midCoord = coords[Math.floor(coords.length / 2)];
   const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
 
-  const selectedLinkRecord = selectedSlug ? linkMap.get(selectedSlug) : undefined;
-  const selectedSale = useMemo(() => {
-    if (!selectedSlug) return undefined;
-    return salesLedger.find((s) => s.slug === selectedSlug);
-  }, [salesLedger, selectedSlug]);
-
   const firstName = userName.split(' ')[0] || '';
   const greeting = firstName && firstName.toLowerCase() !== 'hello' ? `Good morning, ${firstName}` : 'Good morning';
+
+  function renderRateRows(rows: RateRow[], dim: RateTab | 'qr', emptyText: string) {
+    const shown = rows.filter((r) => r.clicks > 0 || r.orders > 0);
+    if (shown.length === 0) {
+      return <div style={{ padding: 16, fontSize: 13, color: 'var(--ink-muted)' }}>{emptyText}</div>;
+    }
+    const rates = shown.map((r) => (r.clicks >= MIN_RATE_CLICKS ? buyRate(r) ?? 0 : 0));
+    const best = Math.max(...rates, 0);
+    return shown.map((row, idx) => {
+      const enough = row.clicks >= MIN_RATE_CLICKS;
+      const rate = rates[idx] ?? 0;
+      const pct = best > 0 && enough ? Math.max(4, Math.round((rate / best) * 86)) : 4;
+      const label = row.key === '(none)' ? 'Unknown' : row.key;
+      const value = (
+        <span className="bar-row-val">
+          {enough ? formatPct(rate) : '—'}
+          <span className="bar-row-sub"> · {row.clicks.toLocaleString()} clicks</span>
+        </span>
+      );
+      const fill = (active: boolean) => (
+        <span
+          className="bar-fill"
+          style={{
+            width: `${pct}%`,
+            background: active ? 'rgba(15, 81, 50, 0.16)' : 'rgba(15, 81, 50, 0.07)',
+          }}
+        />
+      );
+      if (dim === 'qr') {
+        return (
+          <div key={row.key} className="bar-row bar-row-static">
+            {fill(false)}
+            <span className="bar-row-content truncate">{label}</span>
+            {value}
+          </div>
+        );
+      }
+      const active = filters[dim] === row.key;
+      return (
+        <button
+          key={row.key}
+          type="button"
+          className={`bar-row ${active ? 'active' : ''}`}
+          onClick={() => toggleDimensionFilter(dim, row.key)}
+          title={enough ? undefined : 'Not enough clicks yet to judge'}
+        >
+          {fill(active)}
+          <span className="bar-row-content truncate">{label}</span>
+          {value}
+        </button>
+      );
+    });
+  }
 
   return (
     <div>
@@ -431,52 +528,53 @@ export function AnalyticsView({
             );
           })()}
 
-          {/* Hero Net Revenue Card */}
+          {/* Level 0: KPI strip with prior-period deltas */}
+          <section className="kpi-strip" id="analytics-kpis" aria-label="Key numbers">
+            {kpis.map((k) => (
+              <div key={k.key} className="kpi-card" id={`kpi-${k.key}`}>
+                <span className="kpi-label">{k.label}</span>
+                <span className="kpi-val">{k.value}</span>
+                <span className="kpi-sub">
+                  {k.delta && (
+                    <span className={`delta delta-${k.delta.tone}`} title={compareLabel}>
+                      {k.delta.label}
+                    </span>
+                  )}
+                  <span className="truncate">{k.sub}</span>
+                </span>
+              </div>
+            ))}
+          </section>
+          {compareLabel && (
+            <p className="kpi-compare-note">Changes compare this period {compareLabel.replace(/^vs /, 'with the ')}.</p>
+          )}
+
+          {/* Level 0: plain-English insight alerts */}
+          {insights.length > 0 && (
+            <section className={`insight-row ${insightsExpanded ? 'expanded' : ''}`} id="analytics-insights" aria-label="What needs attention">
+              {insights.map((ins) => (
+                <button
+                  key={ins.kind}
+                  type="button"
+                  className={`insight-card insight-${ins.tone}`}
+                  id={`insight-${ins.kind}`}
+                  onClick={() => handleInsight(ins)}
+                >
+                  <span className="insight-tag">{ins.tag}</span>
+                  <strong>{ins.headline}</strong>
+                  <span>{ins.body}</span>
+                </button>
+              ))}
+              {insights.length > 2 && !insightsExpanded && (
+                <button type="button" className="insight-more" onClick={() => setInsightsExpanded(true)}>
+                  Show 1 more alert
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* Trend chart */}
           <section className="surface-card" style={{ marginBottom: 18 }}>
-            <div className="brief-hero">
-              <div>
-                <div className="field-label" style={{ marginBottom: 4 }}>
-                  {metric === 'sales'
-                    ? 'Sales from your links'
-                    : metric === 'clicks'
-                      ? 'Total link clicks'
-                      : 'New signups'}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-                  <span id="analytics-hero-val" className="brief-number">
-                    {metric === 'sales'
-                      ? formatCurrency(totals.saleAmountCents)
-                      : metric === 'clicks'
-                        ? totals.clicks.toLocaleString()
-                        : totals.leads.toLocaleString()}
-                  </span>
-                  <span className="pill-yes">
-                    {metric === 'sales'
-                      ? `${totals.sales} orders · ${conversionPct}% bought`
-                      : metric === 'clicks'
-                        ? `${totals.leads} signups`
-                        : `${totals.sales} became customers`}
-                  </span>
-                </div>
-              </div>
-              <div className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                <span id="analytics-epc" style={{ fontWeight: 600, color: 'var(--emerald-ink)' }}>
-                  {formatCurrency(epcCents)}
-                </span>{' '}
-                / click · {formatCurrency(aovCents)} avg order ·{' '}
-                <span id="analytics-total-clicks">{totals.clicks.toLocaleString()}</span> clicks
-              </div>
-            </div>
-
-            {topLinkRow && (
-              <p id="analytics-highlight" className="notable-shift">
-                <strong>Top performer:</strong> <code>{topLinkRow.key}</code> brought in{' '}
-                <strong>{formatCurrency(topLinkRow.saleAmountCents)}</strong> ({topLinkRevShare}% of sales) ·{' '}
-                <strong>{formatCurrency(topLinkEpc)} per click</strong>
-                {topSourceRow ? ` · top source: ${topSourceRow.key}` : ''}.
-              </p>
-            )}
-
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div className="metric-tabs" style={{ marginBottom: 0, borderBottom: 'none' }}>
                 <button
@@ -610,136 +708,70 @@ export function AnalyticsView({
             </div>
           </section>
 
-          {/* Top Earning Links Ledger + Buyer Journey Drawer */}
-          <section className="ledger-card">
-            <div className="ledger-header">
-              <strong style={{ fontSize: 13.5 }}>Best Performing Links</strong>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                After tax &amp; refunds
-              </span>
-            </div>
-            {linkRows.length === 0 ? (
-              <div style={{ padding: 20, display: 'grid', gap: 10, justifyItems: 'start' }}>
-                <span style={{ fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                  No sales tracked yet. Create a short link and connect your store to see which posts bring in orders.
+          {/* Level 1: sortable link ledger (opens Level 2 deep-dive) */}
+          <LinksLedger
+            rows={linkPerf}
+            linkMap={linkMap}
+            overallPerClickCents={overallPerClick}
+            preset={ledgerPreset}
+            onChangePreset={setLedgerPreset}
+            sort={ledgerSort}
+            direction={ledgerDir}
+            onChangeSort={(s, d) => {
+              setLedgerSort(s);
+              setLedgerDir(d);
+            }}
+            search={ledgerSearch}
+            onChangeSearch={setLedgerSearch}
+            selectedSlug={deepDiveSlug}
+            onOpen={setDeepDiveSlug}
+            onCreateLink={onCreateLink}
+            onOpenWalkthrough={onOpenWalkthrough}
+          />
+
+          {/* Who buys: buy rate by device/system/browser + QR vs. link taps */}
+          <div className="breakdown-grid">
+            <div className="ledger-card" id="buy-rate-card">
+              <div className="breakdown-tabs">
+                <div style={{ display: 'flex', gap: 14 }}>
+                  {(Object.keys(RATE_TAB_LABELS) as RateTab[]).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      className={`metric-tab ${rateTab === tab ? 'active' : ''}`}
+                      style={{ padding: '4px 0' }}
+                      onClick={() => setRateTab(tab)}
+                    >
+                      {RATE_TAB_LABELS[tab]}
+                    </button>
+                  ))}
+                </div>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                  BUY RATE
                 </span>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {onCreateLink && (
-                    <button type="button" className="btn btn-primary btn-sm" onClick={onCreateLink}>
-                      <Plus size={14} /> New Link
-                    </button>
-                  )}
-                  {onOpenWalkthrough && (
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenWalkthrough}>
-                      Start Quick Setup
-                    </button>
-                  )}
-                </div>
               </div>
-            ) : (
-              linkRows.slice(0, 6).map((row) => {
-                const record = linkMap.get(row.key);
-                const rowEpc = row.clicks > 0 ? Math.round(row.saleAmountCents / row.clicks) : 0;
-                const isSelected = selectedSlug === row.key;
-                return (
-                  <button
-                    key={row.key}
-                    type="button"
-                    className={`ledger-row ${isSelected ? 'selected' : ''}`}
-                    onClick={() => {
-                      setSelectedSlug(row.key);
-                      setHotSwapOpen(false);
-                      if (record) setHotSwapUrl(record.url);
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div className="mono truncate" style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink)' }}>
-                        /{row.key}
-                      </div>
-                      <div className="truncate" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                        {record?.title || record?.url || 'Short link'}
-                      </div>
-                    </div>
-                    <div className="ledger-hide-sm mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                      {row.clicks.toLocaleString()} clicks
-                    </div>
-                    <div className="ledger-hide-sm mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                      {formatCurrency(rowEpc)}/click
-                    </div>
-                    <div
-                      className="mono"
-                      style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--emerald-ink)', textAlign: 'right' }}
-                    >
-                      {formatCurrency(row.saleAmountCents)}
-                    </div>
-                  </button>
-                );
-              })
-            )}
+              {renderRateRows(rateRows, rateTab, 'No clicks yet in this date range.')}
+            </div>
 
-            {selectedSlug && (
-              <div className="ledger-drawer">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <span
-                      className="mono"
-                      style={{ fontSize: 11, fontWeight: 700, color: 'var(--emerald-ink)', marginRight: 8 }}
-                    >
-                      LINK DETAILS · /{selectedSlug}
-                    </span>
-                    <span style={{ color: 'var(--ink)' }}>
-                      {selectedSale
-                        ? `${selectedSale.paymentProcessor === 'shopify' ? 'Shopify Order' : 'Stripe Order'} ${selectedSale.shopifyOrderId ? `#${selectedSale.shopifyOrderId}` : selectedSale.invoiceId || selectedSale.id} · ${formatCurrency(selectedSale.netAmountCents)} after tax (${formatMatchReason(selectedSale.attributionSource)})`
-                        : selectedLinkRecord
-                          ? `Sends visitors to ${selectedLinkRecord.url} · Sales & renewal tracking active`
-                          : 'Counting clicks and sales automatically'}
-                    </span>
-                  </div>
-                  {selectedLinkRecord && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setHotSwapUrl(selectedLinkRecord.url);
-                        setHotSwapOpen((v) => !v);
-                      }}
-                    >
-                      {hotSwapOpen ? 'Close' : 'Change destination'}
-                    </button>
-                  )}
-                </div>
-
-                {hotSwapOpen && selectedLinkRecord && (
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <input
-                      id="hotswap-dest-input"
-                      className="input mono"
-                      style={{ flex: 1, minWidth: 220, padding: '8px 10px', fontSize: 13 }}
-                      value={hotSwapUrl}
-                      onChange={(e) => setHotSwapUrl(e.target.value)}
-                      aria-label="New destination URL"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={savingSwap || !hotSwapUrl.trim()}
-                      onClick={() => void handleSaveHotSwap()}
-                    >
-                      {savingSwap ? 'Saving…' : 'Save Destination'}
-                    </button>
-                  </div>
-                )}
+            <div className="ledger-card" id="qr-split-card">
+              <div className="breakdown-tabs">
+                <strong style={{ fontSize: 13 }}>QR code scans vs. link taps</strong>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                  BUY RATE
+                </span>
               </div>
-            )}
-          </section>
+              {renderRateRows(
+                qrRows,
+                'qr',
+                'No clicks yet in this date range.',
+              )}
+              {(qrRows.find((r) => r.key === 'QR code scans')?.clicks ?? 0) === 0 && qrRows.some((r) => r.clicks > 0) && (
+                <p style={{ margin: 0, padding: '4px 16px 14px', fontSize: 12, color: 'var(--ink-muted)' }}>
+                  No QR scans yet. Print a QR code for packaging, flyers, or events to compare it here.
+                </p>
+              )}
+            </div>
+          </div>
 
           {/* Interactive Cross-Filtering Breakdowns */}
           <div className="breakdown-grid">
@@ -856,6 +888,23 @@ export function AnalyticsView({
             </div>
           </div>
         </>
+      )}
+
+      {deepDiveSlug && subView === 'overview' && (
+        <LinkDeepDive
+          slug={deepDiveSlug}
+          filters={filters}
+          datasetVersion={datasetVersion}
+          linkRecord={linkMap.get(deepDiveSlug)}
+          sales={salesLedger}
+          overallPerClickCents={overallPerClick}
+          onClose={closeDeepDive}
+          onSaveDestination={(url) => handleSaveDestination(deepDiveSlug, url)}
+          onFilterToLink={() => {
+            onChangeFilters({ ...filters, slug: deepDiveSlug });
+            setDeepDiveSlug(null);
+          }}
+        />
       )}
     </div>
   );

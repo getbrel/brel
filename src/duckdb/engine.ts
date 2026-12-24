@@ -1,5 +1,49 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import type { AnalyticsEventRecord, ShortLinkRecord } from '../api.js';
+import {
+  aggregateLinks,
+  aggregateQrSplit,
+  aggregateRates,
+  aggregateTotals,
+  LOST_SALE_STATUSES,
+  REFUND_SALE_STATUSES,
+  type LinkPerfRow,
+  type PeriodTotals,
+  type RateDimension,
+  type RateRow,
+  type TimeRange,
+} from '../analytics/insights.js';
+
+const LOST_SQL = LOST_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
+const REFUND_SQL = REFUND_SALE_STATUSES.map((s) => `'${s}'`).join(', ');
+
+/** Shared aggregate columns for Phase 1 analytics (orders, refunds, net). */
+const PERF_COLUMNS = `
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'click' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS clicks,
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'lead' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS leads,
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' AND COALESCE(sale_status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS orders,
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS all_orders,
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' AND COALESCE(sale_status, '') IN (${REFUND_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS refunded_orders,
+  CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' THEN sale_amount_cents ELSE 0 END), 0) AS DOUBLE) AS net_cents`;
+
+function rowToTotals(r: Record<string, unknown> | undefined): PeriodTotals {
+  return {
+    clicks: Number(r?.clicks) || 0,
+    leads: Number(r?.leads) || 0,
+    orders: Number(r?.orders) || 0,
+    allOrders: Number(r?.all_orders) || 0,
+    refundedOrders: Number(r?.refunded_orders) || 0,
+    netCents: Number(r?.net_cents) || 0,
+  };
+}
+
+const RATE_DIMENSION_COL: Record<RateDimension, string> = {
+  device: 'device',
+  os: 'os',
+  browser: 'browser',
+  country: 'country',
+  city: 'city',
+};
 
 export type IntervalKey = '1h' | '24h' | '7d' | '30d' | '90d' | 'all';
 export type MetricTab = 'clicks' | 'leads' | 'sales';
@@ -147,10 +191,20 @@ function arrowToPlainRows(table: { toArray(): unknown[]; schema: { fields: Array
   return { columns, rows };
 }
 
-export function buildWhereClause(filters: AnalyticsFilters): string {
+function toSqlTimestamp(ms: number): string {
+  return `TIMESTAMP ${escapeSqlLiteral(new Date(ms).toISOString().replace('Z', ''))}`;
+}
+
+/**
+ * Builds the WHERE clause for the dashboard filters. When `range` is given it
+ * replaces the rolling interval cutoff (used for prior-period comparisons).
+ */
+export function buildWhereClause(filters: AnalyticsFilters, range?: TimeRange): string {
   const clauses: string[] = ['1=1'];
 
-  if (filters.interval !== 'all') {
+  if (range) {
+    clauses.push(`ts >= ${toSqlTimestamp(range.startMs)}`, `ts < ${toSqlTimestamp(range.endMs)}`);
+  } else if (filters.interval !== 'all') {
     const now = Date.now();
     const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
       '1h': 3600_000,
@@ -254,7 +308,7 @@ class EdgeDuckDbEngine {
             device VARCHAR, browser VARCHAR, os VARCHAR, referer VARCHAR, referer_url VARCHAR,
             qr INTEGER, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
             colo VARCHAR, latency_ms INTEGER, route_reason VARCHAR, customer_id VARCHAR,
-            event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR
+            event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR
           );
           CREATE TABLE IF NOT EXISTS links (
             id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
@@ -328,6 +382,7 @@ class EdgeDuckDbEngine {
           event_name: e.eventName,
           sale_amount_cents: e.saleAmountCents,
           sale_status: e.saleStatus ?? '',
+          click_id: e.clickId ?? '',
         }));
 
         const mappedLinks = links.map((l) => ({
@@ -376,7 +431,8 @@ class EdgeDuckDbEngine {
                 CAST(customer_id AS VARCHAR) AS customer_id,
                 CAST(event_name AS VARCHAR) AS event_name,
                 CAST(sale_amount_cents AS DOUBLE) AS sale_amount_cents,
-                CAST(sale_status AS VARCHAR) AS sale_status
+                CAST(sale_status AS VARCHAR) AS sale_status,
+                CAST(click_id AS VARCHAR) AS click_id
               FROM read_json_auto('events.json')
             `);
           } finally {
@@ -390,7 +446,7 @@ class EdgeDuckDbEngine {
               device VARCHAR, browser VARCHAR, os VARCHAR, referer VARCHAR, referer_url VARCHAR,
               qr INTEGER, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
               colo VARCHAR, latency_ms INTEGER, route_reason VARCHAR, customer_id VARCHAR,
-              event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR
+              event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR
             )
           `);
         }
@@ -439,9 +495,13 @@ class EdgeDuckDbEngine {
     }
   }
 
-  private filterFallbackEvents(filters: AnalyticsFilters): AnalyticsEventRecord[] {
+  private filterFallbackEvents(filters: AnalyticsFilters, range?: TimeRange): AnalyticsEventRecord[] {
     let cutoffMs = 0;
-    if (filters.interval !== 'all') {
+    let endMs = Number.POSITIVE_INFINITY;
+    if (range) {
+      cutoffMs = range.startMs;
+      endMs = range.endMs;
+    } else if (filters.interval !== 'all') {
       const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
         '1h': 3600_000,
         '24h': 86400_000,
@@ -459,7 +519,9 @@ class EdgeDuckDbEngine {
     };
 
     return this.cachedEvents.filter((e) => {
-      if (cutoffMs && Date.parse(e.timestamp) < cutoffMs) return false;
+      const tsMs = Date.parse(e.timestamp);
+      if (cutoffMs && tsMs < cutoffMs) return false;
+      if (tsMs >= endMs) return false;
       if (!matchesFilter(e.slug, filters.slug)) return false;
       if (!matchesFilter(e.url, filters.url)) return false;
       if (!matchesFilter(e.country, filters.country)) return false;
@@ -674,6 +736,107 @@ class EdgeDuckDbEngine {
       .slice(0, limit);
     const durationMs = Number((performance.now() - started).toFixed(2));
     return { rows, sql, durationMs };
+  }
+
+  /** Runs a query on DuckDB, or returns null when the JS fallback should be used. */
+  private async queryPlain(sql: string): Promise<Record<string, unknown>[] | null> {
+    if (this.loadPromise) await this.loadPromise;
+    await this.init();
+    if (!this.conn || this.engineMode !== 'duckdb-wasm') return null;
+    const started = performance.now();
+    const res = await this.conn.query(sql);
+    this.lastQueryMs = Number((performance.now() - started).toFixed(2));
+    return arrowToPlainRows(res).rows;
+  }
+
+  /** Orders, refunds and net sales for the filters (optionally for an explicit time range). */
+  async getPeriodTotals(filters: AnalyticsFilters, range?: TimeRange): Promise<PeriodTotals> {
+    const rows = await this.queryPlain(`SELECT ${PERF_COLUMNS} FROM events WHERE ${buildWhereClause(filters, range)}`);
+    if (rows) return rowToTotals(rows[0]);
+    return aggregateTotals(this.filterFallbackEvents(filters, range));
+  }
+
+  /** Per-link performance ledger (clicks, buy rate inputs, refunds, net, QR clicks). */
+  async getLinkPerformance(filters: AnalyticsFilters, limit = 500): Promise<LinkPerfRow[]> {
+    const rows = await this.queryPlain(`SELECT
+      COALESCE(NULLIF(slug, ''), '(none)') AS slug_key,
+      ${PERF_COLUMNS},
+      CAST(COALESCE(SUM(CASE WHEN event_type = 'click' AND qr = 1 THEN 1 ELSE 0 END), 0) AS DOUBLE) AS qr_clicks
+    FROM events
+    WHERE ${buildWhereClause(filters)}
+    GROUP BY slug_key
+    ORDER BY net_cents DESC, clicks DESC
+    LIMIT ${Math.max(1, Math.min(2000, limit))}`);
+    if (rows) {
+      return rows.map((r) => ({
+        slug: String(r.slug_key ?? '(none)'),
+        qrClicks: Number(r.qr_clicks) || 0,
+        ...rowToTotals(r),
+      }));
+    }
+    return aggregateLinks(this.filterFallbackEvents(filters));
+  }
+
+  /**
+   * Clicks vs. orders per device / OS / browser / place. Sales inherit these
+   * fields from the click they were matched to, so buy rate is meaningful.
+   */
+  async getBuyRates(dimension: RateDimension, filters: AnalyticsFilters, limit = 8): Promise<RateRow[]> {
+    const col = RATE_DIMENSION_COL[dimension];
+    const rows = await this.queryPlain(`SELECT
+      COALESCE(NULLIF(${col}, ''), '(none)') AS dim_key,
+      CAST(COALESCE(SUM(CASE WHEN event_type = 'click' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS clicks,
+      CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' AND COALESCE(sale_status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS orders,
+      CAST(COALESCE(SUM(CASE WHEN event_type = 'sale' THEN sale_amount_cents ELSE 0 END), 0) AS DOUBLE) AS net_cents
+    FROM events
+    WHERE ${buildWhereClause(filters)} AND event_type IN ('click', 'sale')
+    GROUP BY dim_key
+    ORDER BY clicks DESC, net_cents DESC
+    LIMIT ${Math.max(1, Math.min(100, limit))}`);
+    if (rows) {
+      return rows.map((r) => ({
+        key: String(r.dim_key ?? '(none)'),
+        clicks: Number(r.clicks) || 0,
+        orders: Number(r.orders) || 0,
+        netCents: Number(r.net_cents) || 0,
+      }));
+    }
+    return aggregateRates(this.filterFallbackEvents(filters), dimension).slice(0, limit);
+  }
+
+  /** QR scans vs. regular link taps. Sales inherit the QR flag from their matched click. */
+  async getQrSplit(filters: AnalyticsFilters): Promise<RateRow[]> {
+    const rows = await this.queryPlain(`WITH f AS (
+      SELECT * FROM events WHERE ${buildWhereClause(filters)} AND event_type IN ('click', 'sale')
+    ), qr_clicks AS (
+      SELECT DISTINCT click_id FROM events
+      WHERE event_type = 'click' AND qr = 1 AND COALESCE(click_id, '') <> ''
+    )
+    SELECT
+      CASE
+        WHEN f.event_type = 'click' THEN CASE WHEN f.qr = 1 THEN 'qr' ELSE 'web' END
+        WHEN q.click_id IS NOT NULL OR f.qr = 1 THEN 'qr'
+        ELSE 'web'
+      END AS bucket,
+      CAST(COALESCE(SUM(CASE WHEN f.event_type = 'click' THEN 1 ELSE 0 END), 0) AS DOUBLE) AS clicks,
+      CAST(COALESCE(SUM(CASE WHEN f.event_type = 'sale' AND COALESCE(f.sale_status, '') NOT IN (${LOST_SQL}) THEN 1 ELSE 0 END), 0) AS DOUBLE) AS orders,
+      CAST(COALESCE(SUM(CASE WHEN f.event_type = 'sale' THEN f.sale_amount_cents ELSE 0 END), 0) AS DOUBLE) AS net_cents
+    FROM f
+    LEFT JOIN qr_clicks q ON f.event_type = 'sale' AND f.click_id = q.click_id
+    GROUP BY bucket`);
+    if (rows) {
+      const pick = (bucket: string, key: string): RateRow => {
+        const r = rows.find((x) => x.bucket === bucket);
+        return {
+          key,
+          clicks: Number(r?.clicks) || 0,
+          orders: Number(r?.orders) || 0,
+          netCents: Number(r?.net_cents) || 0,
+        };
+      };
+      return [pick('web', 'Link taps'), pick('qr', 'QR code scans')];
+    }
+    return aggregateQrSplit(this.filterFallbackEvents(filters), this.cachedEvents);
   }
 
   async runRawSql(sql: string): Promise<SqlQueryResult> {
