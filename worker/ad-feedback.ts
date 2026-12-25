@@ -1,3 +1,4 @@
+import { sanitizeCsvCell } from './partners.js';
 import type { AdSpendEntryRecord } from './types.js';
 
 export function isValidMetaPixelId(raw: string): boolean {
@@ -317,4 +318,44 @@ export function computeBlendedRoas(
     blendedRoas: totalSpendCents > 0 ? Number((totalNetSalesCents / totalSpendCents).toFixed(2)) : null,
     byPlatform,
   };
+}
+
+export interface GoogleOfflineCsvRow {
+  gclid: string;
+  conversionTimeIso: string;
+  netCents: number;
+  currency: string;
+}
+
+/** Formats verified net gclid orders for Google Ads -> Goals -> Conversions -> Uploads. */
+export function buildGoogleAdsOfflineCsv(
+  conversionName: string,
+  rows: GoogleOfflineCsvRow[],
+): string {
+  const safeName = conversionName.trim() || 'Brel Purchase';
+  const lines = [
+    'Parameters:TimeZone=UTC',
+    ['Google Click ID', 'Conversion Name', 'Conversion Time', 'Conversion Value', 'Conversion Currency']
+      .map((h) => sanitizeCsvCell(h))
+      .join(','),
+  ];
+  for (const r of rows) {
+    if (!r.gclid.trim()) continue;
+    const d = new Date(r.conversionTimeIso);
+    const ts = Number.isNaN(d.getTime())
+      ? new Date().toISOString().replace('T', ' ').slice(0, 19)
+      : d.toISOString().replace('T', ' ').slice(0, 19);
+    lines.push(
+      [
+        r.gclid.trim(),
+        safeName,
+        ts,
+        (Math.max(0, Math.round(r.netCents)) / 100).toFixed(2),
+        (r.currency || 'USD').toUpperCase().slice(0, 3),
+      ]
+        .map((c) => sanitizeCsvCell(c))
+        .join(','),
+    );
+  }
+  return `${lines.join('\n')}\n`;
 }

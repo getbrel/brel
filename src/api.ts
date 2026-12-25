@@ -41,8 +41,6 @@ import type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
-  SurveyConfig,
-  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 } from '../worker/types.js';
@@ -90,8 +88,6 @@ export type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
-  SurveyConfig,
-  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 };
@@ -1046,7 +1042,7 @@ export async function fetchPublicCreatorPortal(token: string): Promise<PublicCre
   return requestJson<PublicCreatorPortalPayload>(`/api/public/partner/${encodeURIComponent(token)}`);
 }
 
-// ─── Brel v2 Step 2: Ad Sync, Blended ROAS & Post-Purchase Survey ────────────
+// ─── Brel v2 Step 2: Ad Sync & Blended ROAS ──────────────────────────────────
 export async function fetchAdFeedbackConfig(): Promise<AdFeedbackConfig> {
   const data = await requestJson<{ ok: boolean; config: AdFeedbackConfig }>('/api/integrations/ad-feedback');
   return data.config;
@@ -1100,23 +1096,16 @@ export async function deleteAdSpend(id: string): Promise<void> {
   await requestJson(`/api/ad-spend/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function fetchSurveyConfig(): Promise<SurveyConfig> {
-  const data = await requestJson<{ ok: boolean; config: SurveyConfig }>('/api/survey/config');
-  return data.config;
-}
-
-export async function saveSurveyConfig(payload: {
-  enabled: boolean;
-  question: string;
-  choices: string[];
-}): Promise<SurveyConfig> {
-  const data = await requestJson<{ ok: boolean; config: SurveyConfig }>('/api/survey/config', {
-    method: 'PUT',
-    body: JSON.stringify(payload),
+export async function disconnectMetaAds(): Promise<AdFeedbackConfig | null> {
+  const data = await requestJson<{ ok: boolean; config?: AdFeedbackConfig }>('/api/integrations/meta/disconnect', {
+    method: 'POST',
   });
-  return data.config;
+  return data.config ?? null;
 }
 
-export async function fetchSurveySummary(): Promise<SurveySummaryResponse> {
-  return requestJson<SurveySummaryResponse>('/api/survey/summary');
+export async function disconnectGoogleAds(): Promise<AdFeedbackConfig | null> {
+  const data = await requestJson<{ ok: boolean; config?: AdFeedbackConfig }>('/api/integrations/google-ads/disconnect', {
+    method: 'POST',
+  });
+  return data.config ?? null;
 }

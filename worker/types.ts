@@ -618,15 +618,25 @@ export interface PublicCreatorPortalPayload {
   }>;
 }
 
-// ─── Brel v2 Step 2: Server-Side Ad Sync, Blended ROAS & Post-Purchase Survey ─
+// ─── Brel v2 Step 2: Server-Side Ad Sync & Blended ROAS ──────────────────────
 
 export interface AdFeedbackConfig {
   metaEnabled: boolean;
+  metaOAuthConfigured: boolean;
+  metaConnected: boolean;
+  metaAccountName: string;
+  metaPixels: Array<{ id: string; name: string }>;
   metaPixelId: string;
   metaAccessTokenConfigured: boolean;
   metaAccessTokenPrefix: string | null;
   metaIncludeHashedEmail: boolean;
   googleEnabled: boolean;
+  googleOAuthConfigured: boolean;
+  googleConnected: boolean;
+  googleAccountName: string;
+  googleAccounts: Array<{ customerId: string; name: string }>;
+  googleHasDeveloperToken: boolean;
+  googleExportableGclidCount: number;
   googleCustomerId: string;
   googleConversionActionId: string;
   googleDeveloperTokenConfigured: boolean;
@@ -661,29 +671,4 @@ export interface AdSpendEntryRecord {
   notes: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface SurveyConfig {
-  enabled: boolean;
-  question: string;
-  choices: string[];
-  sitePixelToken: string;
-  endpointUrl: string;
-}
-
-export interface SurveySummaryResponse {
-  ok: boolean;
-  totalResponses: number;
-  breakdown: Array<{
-    answer: string;
-    count: number;
-    pct: number;
-  }>;
-  recent: Array<{
-    id: string;
-    answer: string;
-    otherText: string;
-    landingPath: string;
-    createdAt: string;
-  }>;
 }

@@ -21,6 +21,16 @@ import {
   dispatchAdFeedbackEvent,
 } from './ad-feedback.js';
 import {
+  buildGoogleAdsOAuthUrl,
+  buildMetaOAuthUrl,
+  exchangeGoogleAdsOAuthCode,
+  exchangeMetaOAuthCode,
+  hasPlatformGoogleAdsDevToken,
+  isGoogleAdsOAuthConfigured,
+  isMetaOAuthConfigured,
+  refreshGoogleAdsAccessToken,
+} from './ad-oauth.js';
+import {
   base64UrlToBytes,
   buildOtpAuthUri,
   bytesToBase64Url,
@@ -790,8 +800,7 @@ app.use('/api/*', async (c, next) => {
   const isStateChange = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
   const isPixelEndpoint =
     path.startsWith('/api/pixel/shopify/') ||
-    path.startsWith('/api/pixel/site/') ||
-    path.startsWith('/api/pixel/survey/');
+    path.startsWith('/api/pixel/site/');
   const hasBearer = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
 
   if (isStateChange && !isPixelEndpoint && !hasBearer) {
@@ -4126,7 +4135,7 @@ app.get('/api/public/partner/:token', async (c) => {
   return forwardToWorkspace(c.env, ws, `/public-partner/${encodeURIComponent(token)}`, { method: 'GET' });
 });
 
-// ─── BREL V2 STEP 2: AD FEEDBACK, AD SPEND & POST-PURCHASE SURVEY ────────────
+// ─── BREL V2 STEP 2: AD FEEDBACK & AD SPEND ──────────────────────────────────
 async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: string): Promise<void> {
   try {
     const [secRes, saleRes] = await Promise.all([
@@ -4139,6 +4148,8 @@ async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: strin
       metaAccessToken?: string;
       googleDeveloperToken?: string;
       googleAccessToken?: string;
+      googleRefreshToken?: string;
+      googleAccessExpiresAt?: string;
     };
     const saleData = (await saleRes.json().catch(() => ({}))) as {
       sale?: { id: string; netCents: number; currency: string; fbclid: string; gclid: string; createdAt: string };
@@ -4182,7 +4193,28 @@ async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: strin
       });
     }
 
-    if (cfg.googleEnabled && cfg.googleCustomerId && cfg.googleConversionActionId && sec.googleAccessToken && sale.gclid) {
+    const platformDevToken = env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || sec.googleDeveloperToken || '';
+    let activeGoogleToken = sec.googleAccessToken || '';
+    if (
+      cfg.googleEnabled &&
+      sec.googleRefreshToken &&
+      (!activeGoogleToken || (sec.googleAccessExpiresAt && Date.parse(sec.googleAccessExpiresAt) - 60_000 < Date.now()))
+    ) {
+      const refreshed = await refreshGoogleAdsAccessToken(env, sec.googleRefreshToken);
+      if (refreshed) {
+        activeGoogleToken = refreshed.accessToken;
+        await forwardToWorkspace(env, ws, '/integrations/ad-feedback', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            googleAccessToken: refreshed.accessToken,
+            googleAccessExpiresAt: refreshed.expiresAtIso,
+          }),
+        });
+      }
+    }
+
+    if (cfg.googleEnabled && cfg.googleCustomerId && cfg.googleConversionActionId && activeGoogleToken && sale.gclid) {
       const payload = buildGoogleClickConversionPayload({
         customerId: cfg.googleCustomerId,
         conversionActionId: cfg.googleConversionActionId,
@@ -4196,8 +4228,8 @@ async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: strin
         platform: 'google',
         testBaseUrl: testBase,
         googleCustomerId: cfg.googleCustomerId,
-        googleDeveloperToken: sec.googleDeveloperToken,
-        googleAccessToken: sec.googleAccessToken,
+        googleDeveloperToken: platformDevToken,
+        googleAccessToken: activeGoogleToken,
         payload,
       });
       await forwardToWorkspace(env, ws, '/ad-conversion-logs', {
@@ -4221,11 +4253,24 @@ async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: strin
   }
 }
 
+function enrichAdFeedbackConfig(env: BrelEnv, config: import('./types.js').AdFeedbackConfig) {
+  return {
+    ...config,
+    metaOAuthConfigured: isMetaOAuthConfigured(env),
+    googleOAuthConfigured: isGoogleAdsOAuthConfigured(env),
+    googleHasDeveloperToken: hasPlatformGoogleAdsDevToken(env),
+  };
+}
+
 app.get('/api/integrations/ad-feedback', async (c) => {
   const auth = await requireVerifiedSession(c.req.raw, c.env);
   if (!auth.ok) return auth.response;
   const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
-  return forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', { method: 'GET' });
+  const res = await forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', { method: 'GET' });
+  if (!res.ok) return res;
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; config?: import('./types.js').AdFeedbackConfig };
+  if (!data.config) return c.json(data);
+  return c.json({ ok: true, config: enrichAdFeedbackConfig(c.env, data.config) });
 });
 
 app.put('/api/integrations/ad-feedback', async (c) => {
@@ -4244,10 +4289,173 @@ app.put('/api/integrations/ad-feedback', async (c) => {
     if (!stepUp.ok) return stepUp.response;
   }
   const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
-  return forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', {
+  const res = await forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  });
+  if (!res.ok) return res;
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; config?: import('./types.js').AdFeedbackConfig };
+  if (!data.config) return c.json(data);
+  return c.json({ ok: true, config: enrichAdFeedbackConfig(c.env, data.config) });
+});
+
+// 1-Click Meta Ads OAuth
+app.get('/api/integrations/meta/oauth/start', async (c) => {
+  const auth = await requireStepUpSession(c.req.raw, c.env);
+  if (!auth.ok) return c.redirect('/?tab=ads&ad_error=Please+confirm+sign-in+before+connecting+Meta+Ads.');
+  if (!isMetaOAuthConfigured(c.env)) {
+    return c.redirect('/?tab=ads&ad_error=1-click+Meta+sign-in+is+not+turned+on+for+this+server+yet.');
+  }
+  const secret = readSigningSecret(c.env);
+  if (!secret) return c.redirect('/?tab=ads&ad_error=Signing+secret+missing.');
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const state = randomBase64Url(18);
+  const payload = `${state}.${ws}`;
+  const sig = await signPayloadHmac(secret, `meta:${payload}`);
+  const origin = readExternalOrigin(c.req.raw);
+  const redirectUri = `${origin}/api/integrations/meta/oauth/callback`;
+  const authUrl = buildMetaOAuthUrl(c.env, { redirectUri, state });
+  const res = new Response(null, { status: 302, headers: { Location: authUrl, 'Cache-Control': 'no-store' } });
+  res.headers.append('Set-Cookie', buildCookieHeader('brel_meta_state', `${payload}.${sig}`, 600, isHttpsRequest(c.req.raw)));
+  return res;
+});
+
+app.get('/api/integrations/meta/oauth/callback', async (c) => {
+  const fail = (msg: string) => c.redirect(`/?tab=ads&ad_error=${encodeURIComponent(msg)}`);
+  const secret = readSigningSecret(c.env);
+  const code = c.req.query('code')?.trim() ?? '';
+  const state = c.req.query('state')?.trim() ?? '';
+  if (!secret || !code || !state) return fail('Meta sign-in was canceled or missing details.');
+  const cookies = parseCookies(c.req.header('Cookie') ?? null);
+  const rawCookie = cookies.brel_meta_state || '';
+  const parts = rawCookie.split('.');
+  if (parts.length !== 3) return fail('Meta sign-in session expired. Try again.');
+  const [cookieState, wsRaw, sig] = parts;
+  const expectedSig = await signPayloadHmac(secret, `meta:${cookieState}.${wsRaw}`);
+  if (cookieState !== state || !timingSafeEqualHex(expectedSig, sig || '')) {
+    return fail('Meta sign-in check failed. Please try again.');
+  }
+  try {
+    const origin = readExternalOrigin(c.req.raw);
+    const redirectUri = `${origin}/api/integrations/meta/oauth/callback`;
+    const exchanged = await exchangeMetaOAuthCode(c.env, { code, redirectUri });
+    const firstPixel = exchanged.pixels[0]?.id ?? '';
+    await forwardToWorkspace(c.env, sanitizeWorkspaceSlug(wsRaw!), '/integrations/ad-feedback', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metaEnabled: Boolean(firstPixel),
+        metaAccessToken: exchanged.accessToken,
+        metaAccountName: exchanged.accountName,
+        metaPixels: exchanged.pixels,
+        ...(firstPixel ? { metaPixelId: firstPixel } : {}),
+      }),
+    });
+    const res = new Response(null, { status: 302, headers: { Location: '/?tab=ads&meta=connected', 'Cache-Control': 'no-store' } });
+    res.headers.append('Set-Cookie', buildCookieHeader('brel_meta_state', '', 0, isHttpsRequest(c.req.raw)));
+    return res;
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : 'Could not finish Meta sign-in.');
+  }
+});
+
+app.post('/api/integrations/meta/disconnect', async (c) => {
+  const auth = await requireStepUpSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const res = await forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clearMetaToken: true }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { config?: import('./types.js').AdFeedbackConfig };
+  return c.json({ ok: true, ...(data.config ? { config: enrichAdFeedbackConfig(c.env, data.config) } : {}) });
+});
+
+// 1-Click Google Ads OAuth (PKCE S256) + Offline Conversion CSV
+app.get('/api/integrations/google-ads/oauth/start', async (c) => {
+  const auth = await requireStepUpSession(c.req.raw, c.env);
+  if (!auth.ok) return c.redirect('/?tab=ads&ad_error=Please+confirm+sign-in+before+connecting+Google+Ads.');
+  if (!isGoogleAdsOAuthConfigured(c.env)) {
+    return c.redirect('/?tab=ads&ad_error=1-click+Google+Ads+sign-in+is+not+turned+on+yet.+Use+the+CSV+download+below.');
+  }
+  const secret = readSigningSecret(c.env);
+  if (!secret) return c.redirect('/?tab=ads&ad_error=Signing+secret+missing.');
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const state = randomBase64Url(16);
+  const verifier = randomBase64Url(32);
+  const codeChallenge = await computePkceChallenge(verifier);
+  const payload = `${state}.${ws}.${verifier}`;
+  const sig = await signPayloadHmac(secret, `gads:${payload}`);
+  const origin = readExternalOrigin(c.req.raw);
+  const redirectUri = `${origin}/api/integrations/google-ads/oauth/callback`;
+  const authUrl = buildGoogleAdsOAuthUrl(c.env, { redirectUri, state, codeChallenge });
+  const res = new Response(null, { status: 302, headers: { Location: authUrl, 'Cache-Control': 'no-store' } });
+  res.headers.append('Set-Cookie', buildCookieHeader('brel_gads_state', `${payload}.${sig}`, 600, isHttpsRequest(c.req.raw)));
+  return res;
+});
+
+app.get('/api/integrations/google-ads/oauth/callback', async (c) => {
+  const fail = (msg: string) => c.redirect(`/?tab=ads&ad_error=${encodeURIComponent(msg)}`);
+  const secret = readSigningSecret(c.env);
+  const code = c.req.query('code')?.trim() ?? '';
+  const state = c.req.query('state')?.trim() ?? '';
+  if (!secret || !code || !state) return fail('Google Ads sign-in was canceled or missing details.');
+  const cookies = parseCookies(c.req.header('Cookie') ?? null);
+  const parts = (cookies.brel_gads_state || '').split('.');
+  if (parts.length !== 4) return fail('Google Ads sign-in session expired. Try again.');
+  const [cookieState, wsRaw, verifier, sig] = parts;
+  const expectedSig = await signPayloadHmac(secret, `gads:${cookieState}.${wsRaw}.${verifier}`);
+  if (cookieState !== state || !timingSafeEqualHex(expectedSig, sig || '')) {
+    return fail('Google Ads sign-in check failed. Please try again.');
+  }
+  try {
+    const origin = readExternalOrigin(c.req.raw);
+    const redirectUri = `${origin}/api/integrations/google-ads/oauth/callback`;
+    const exchanged = await exchangeGoogleAdsOAuthCode(c.env, { code, redirectUri, codeVerifier: verifier! });
+    const firstCid = exchanged.accounts[0]?.customerId ?? '';
+    await forwardToWorkspace(c.env, sanitizeWorkspaceSlug(wsRaw!), '/integrations/ad-feedback', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        googleEnabled: Boolean(firstCid && hasPlatformGoogleAdsDevToken(c.env)),
+        googleAccessToken: exchanged.accessToken,
+        ...(exchanged.refreshToken ? { googleRefreshToken: exchanged.refreshToken } : {}),
+        googleAccessExpiresAt: exchanged.expiresAtIso,
+        googleAccountName: exchanged.accountName,
+        googleAccounts: exchanged.accounts,
+        ...(firstCid ? { googleCustomerId: firstCid } : {}),
+      }),
+    });
+    const res = new Response(null, { status: 302, headers: { Location: '/?tab=ads&google_ads=connected', 'Cache-Control': 'no-store' } });
+    res.headers.append('Set-Cookie', buildCookieHeader('brel_gads_state', '', 0, isHttpsRequest(c.req.raw)));
+    return res;
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : 'Could not finish Google Ads sign-in.');
+  }
+});
+
+app.post('/api/integrations/google-ads/disconnect', async (c) => {
+  const auth = await requireStepUpSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const res = await forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clearGoogleTokens: true }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { config?: import('./types.js').AdFeedbackConfig };
+  return c.json({ ok: true, ...(data.config ? { config: enrichAdFeedbackConfig(c.env, data.config) } : {}) });
+});
+
+app.get('/api/integrations/google-ads/conversions.csv', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const convName = c.req.query('name') || 'Brel Purchase';
+  return forwardToWorkspace(c.env, ws, `/integrations/google-ads/conversions.csv?name=${encodeURIComponent(convName)}`, {
+    method: 'GET',
   });
 });
 
@@ -4293,7 +4501,7 @@ app.post('/api/integrations/ad-feedback/test', async (c) => {
     metaPixelId: cfg.metaPixelId,
     metaAccessToken: sec.metaAccessToken,
     googleCustomerId: cfg.googleCustomerId,
-    googleDeveloperToken: sec.googleDeveloperToken,
+    googleDeveloperToken: c.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || sec.googleDeveloperToken,
     googleAccessToken: sec.googleAccessToken,
     payload,
     testEventCode: body.testEventCode,
@@ -4342,58 +4550,6 @@ app.delete('/api/ad-spend/:id', async (c) => {
   if (!auth.ok) return auth.response;
   const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
   return forwardToWorkspace(c.env, ws, `/ad-spend/${encodeURIComponent(c.req.param('id'))}`, { method: 'DELETE' });
-});
-
-app.get('/api/survey/config', async (c) => {
-  const auth = await requireVerifiedSession(c.req.raw, c.env);
-  if (!auth.ok) return auth.response;
-  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
-  const origin = readExternalOrigin(c.req.raw);
-  const res = await forwardToWorkspace(c.env, ws, `/survey/config?origin=${encodeURIComponent(origin)}`, { method: 'GET' });
-  if (res.ok) {
-    const data = (await res.clone().json().catch(() => ({}))) as { config?: { sitePixelToken?: string } };
-    if (data.config?.sitePixelToken) {
-      await registerWebhookToken(c.env, data.config.sitePixelToken, ws);
-    }
-  }
-  return res;
-});
-
-app.put('/api/survey/config', async (c) => {
-  const auth = await requireVerifiedSession(c.req.raw, c.env);
-  if (!auth.ok) return auth.response;
-  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
-  const origin = readExternalOrigin(c.req.raw);
-  return forwardToWorkspace(c.env, ws, `/survey/config?origin=${encodeURIComponent(origin)}`, undefined, c.req.raw);
-});
-
-app.get('/api/survey/summary', async (c) => {
-  const auth = await requireVerifiedSession(c.req.raw, c.env);
-  if (!auth.ok) return auth.response;
-  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
-  return forwardToWorkspace(c.env, ws, '/survey/summary', { method: 'GET' });
-});
-
-app.options('/api/pixel/survey/:token', () => {
-  return withPixelCors(new Response(null, { status: 204 }));
-});
-
-app.post('/api/pixel/survey/:token', async (c) => {
-  const token = c.req.param('token').trim();
-  const ws = await lookupWebhookWorkspace(c.env, token);
-  if (!ws) {
-    return withPixelCors(c.json({ ok: false, code: 'NOT_FOUND', message: 'Unknown survey endpoint.' }, 404));
-  }
-  const rawBytes = await c.req.raw.arrayBuffer();
-  if (rawBytes.byteLength > 8_192) {
-    return withPixelCors(c.json({ ok: false, code: 'PAYLOAD_TOO_LARGE', message: 'Payload exceeds 8KB limit.' }, 413));
-  }
-  const res = await forwardToWorkspace(c.env, ws, '/pixel/survey', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: rawBytes,
-  });
-  return withPixelCors(res);
 });
 
 // ─── PRO FEATURES: A/B SPLIT TESTING ──────────────────────────────────────────

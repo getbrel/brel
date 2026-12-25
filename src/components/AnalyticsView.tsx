@@ -12,7 +12,6 @@ import {
   type PartnersDashboardResponse,
   type SavedViewRecord,
   type ShortLinkRecord,
-  type SurveySummaryResponse,
   type TagRecord,
 } from '../api.js';
 import {
@@ -90,7 +89,6 @@ interface AnalyticsViewProps {
   onOpenFlaggedPartners?: () => void;
   partnersDashboard?: PartnersDashboardResponse | null;
   adSpend?: AdSpendEntryRecord[];
-  surveySummary?: SurveySummaryResponse | null;
   hasActiveDomain?: boolean;
   loading: boolean;
   showWalkthroughBanner?: boolean;
@@ -182,7 +180,6 @@ export function AnalyticsView({
   onOpenFlaggedPartners,
   partnersDashboard = null,
   adSpend = [],
-  surveySummary = null,
   hasActiveDomain = false,
   loading,
   showWalkthroughBanner,
@@ -991,35 +988,6 @@ export function AnalyticsView({
               ))}
             </div>
           </section>
-
-          {/* Brel v2 Step 2: Post-Purchase Survey ("How did you hear about us?") */}
-          {surveySummary && surveySummary.totalResponses > 0 && (
-            <section className="surface-card v2-table-card" id="post-purchase-survey-card" style={{ marginBottom: 16 }}>
-              <div className="v2-channels-head">
-                <div>
-                  <strong style={{ fontSize: 15, display: 'block' }}>How Buyers Found You</strong>
-                  <span className="v2-subline">
-                    Post-purchase survey · {surveySummary.totalResponses} responses
-                  </span>
-                </div>
-              </div>
-              <div style={{ display: 'grid', gap: 10 }}>
-                {surveySummary.breakdown.slice(0, 6).map((row) => (
-                  <div key={row.answer} className="v2-survey-row">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-                      <strong>{row.answer}</strong>
-                      <span className="mono" style={{ color: 'var(--ink-secondary)' }}>
-                        {row.count} ({row.pct}%)
-                      </span>
-                    </div>
-                    <div className="v2-survey-bar-track">
-                      <div className="v2-survey-bar-fill" style={{ width: `${Math.max(3, row.pct)}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
 
           {/* Trend chart with prior-period comparison overlay + mobile touch scrub */}
           <TrendChart

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildGoogleAdsOfflineCsv,
   buildGoogleClickConversionPayload,
   buildMetaPurchasePayload,
   computeBlendedRoas,
@@ -80,5 +81,26 @@ describe('server-side ad feedback and blended ROAS', () => {
     expect(summary.totalSpendCents).toBe(25050);
     expect(summary.totalNetSalesCents).toBe(90200);
     expect(summary.blendedRoas).toBe(3.6);
+  });
+
+  it('builds formula-safe Google Ads offline conversion CSV in UTC format', () => {
+    const csv = buildGoogleAdsOfflineCsv('=Brel Purchase', [
+      {
+        gclid: 'CjwKCAiA_test_1',
+        conversionTimeIso: '2026-12-20T15:30:00.000Z',
+        netCents: 9487,
+        currency: 'usd',
+      },
+      {
+        gclid: '',
+        conversionTimeIso: '2026-12-20T15:30:00.000Z',
+        netCents: 5000,
+        currency: 'usd',
+      },
+    ]);
+    expect(csv).toContain('Parameters:TimeZone=UTC');
+    expect(csv).toContain('Google Click ID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency');
+    expect(csv).toContain("CjwKCAiA_test_1,'=Brel Purchase,2026-12-20 15:30:00,94.87,USD");
+    expect(csv.trim().split('\n')).toHaveLength(3);
   });
 });

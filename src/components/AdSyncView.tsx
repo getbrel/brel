@@ -1,26 +1,22 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Send } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Download, ExternalLink, Send, Unlink } from 'lucide-react';
 import {
+  disconnectGoogleAds,
+  disconnectMetaAds,
   fetchAdFeedbackConfig,
-  fetchSurveyConfig,
-  fetchSurveySummary,
   saveAdFeedbackConfig,
-  saveSurveyConfig,
   testAdFeedback,
   type AdFeedbackConfig,
-  type SurveyConfig,
-  type SurveySummaryResponse,
 } from '../api.js';
 
 interface AdSyncViewProps {
+  mfaVerified?: boolean;
   onRequireStepUp?: (reason: string, onComplete?: () => void | Promise<void>) => void;
   onToast: (msg: string) => void;
 }
 
-export function AdSyncView({ onRequireStepUp, onToast }: AdSyncViewProps) {
+export function AdSyncView({ mfaVerified = true, onRequireStepUp, onToast }: AdSyncViewProps) {
   const [cfg, setCfg] = useState<AdFeedbackConfig | null>(null);
-  const [survey, setSurvey] = useState<SurveyConfig | null>(null);
-  const [surveySummary, setSurveySummary] = useState<SurveySummaryResponse | null>(null);
 
   const [metaEnabled, setMetaEnabled] = useState(false);
   const [metaPixelId, setMetaPixelId] = useState('');
@@ -29,25 +25,12 @@ export function AdSyncView({ onRequireStepUp, onToast }: AdSyncViewProps) {
 
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [googleCustomerId, setGoogleCustomerId] = useState('');
-  const [googleActionId, setGoogleActionId] = useState('');
-  const [googleDevToken, setGoogleDevToken] = useState('');
-  const [googleAccessToken, setGoogleAccessToken] = useState('');
+  const [googleConvName, setGoogleConvName] = useState('Brel Purchase');
 
-  const [surveyEnabled, setSurveyEnabled] = useState(true);
-  const [surveyQuestion, setSurveyQuestion] = useState('How did you hear about us?');
-  const [surveyChoicesText, setSurveyChoicesText] = useState(
-    'TikTok / Creator\nInstagram\nGoogle Search\nChatGPT / AI\nFriend or Word of Mouth\nEmail Newsletter',
-  );
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [adRes, srvRes, sumRes] = await Promise.all([
-      fetchAdFeedbackConfig().catch(() => null),
-      fetchSurveyConfig().catch(() => null),
-      fetchSurveySummary().catch(() => null),
-    ]);
+    const adRes = await fetchAdFeedbackConfig().catch(() => null);
     if (adRes) {
       setCfg(adRes);
       setMetaEnabled(adRes.metaEnabled);
@@ -55,257 +38,422 @@ export function AdSyncView({ onRequireStepUp, onToast }: AdSyncViewProps) {
       setMetaIncludeEmail(adRes.metaIncludeHashedEmail);
       setGoogleEnabled(adRes.googleEnabled);
       setGoogleCustomerId(adRes.googleCustomerId);
-      setGoogleActionId(adRes.googleConversionActionId);
     }
-    if (srvRes) {
-      setSurvey(srvRes);
-      setSurveyEnabled(srvRes.enabled);
-      setSurveyQuestion(srvRes.question);
-      setSurveyChoicesText(srvRes.choices.join('\n'));
-    }
-    if (sumRes) setSurveySummary(sumRes);
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function handleSaveAds(e: FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    const payload: Record<string, unknown> = {
-      metaEnabled,
-      metaPixelId: metaPixelId.trim(),
-      metaIncludeHashedEmail: metaIncludeEmail,
-      googleEnabled,
-      googleCustomerId: googleCustomerId.trim(),
-      googleConversionActionId: googleActionId.trim(),
-    };
-    if (metaToken.trim()) payload.metaAccessToken = metaToken.trim();
-    if (googleDevToken.trim()) payload.googleDeveloperToken = googleDevToken.trim();
-    if (googleAccessToken.trim()) payload.googleAccessToken = googleAccessToken.trim();
+  function startOAuth(url: string, label: string) {
+    if (!mfaVerified && onRequireStepUp) {
+      onRequireStepUp(`Confirm it is you before connecting ${label}.`, () => {
+        window.location.assign(url);
+      });
+      return;
+    }
+    window.location.assign(url);
+  }
 
+  async function handleSaveMeta(payload: Record<string, unknown>, okMsg: string) {
+    setBusy('meta');
     try {
       const updated = await saveAdFeedbackConfig(payload);
       setCfg(updated);
+      setMetaEnabled(updated.metaEnabled);
+      setMetaPixelId(updated.metaPixelId);
       setMetaToken('');
-      setGoogleDevToken('');
-      setGoogleAccessToken('');
-      onToast('Saved ad sync settings.');
+      onToast(okMsg);
     } catch (err) {
       if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
-        onRequireStepUp('Confirm it is you before saving ad tokens.', () => handleSaveAds(e));
+        onRequireStepUp('Confirm it is you before updating Meta Ads.', () => handleSaveMeta(payload, okMsg));
         return;
       }
-      onToast(err instanceof Error ? err.message : 'Could not save ad sync settings.');
+      onToast(err instanceof Error ? err.message : 'Could not save Meta settings.');
     } finally {
-      setSaving(false);
+      setBusy(null);
+    }
+  }
+
+  async function handleDisconnectMeta() {
+    setBusy('meta-disc');
+    try {
+      const updated = await disconnectMetaAds();
+      if (updated) {
+        setCfg(updated);
+        setMetaEnabled(false);
+        setMetaPixelId('');
+      }
+      onToast('Meta Ads disconnected.');
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
+        onRequireStepUp('Confirm it is you before disconnecting Meta Ads.', () => handleDisconnectMeta());
+        return;
+      }
+      onToast(err instanceof Error ? err.message : 'Could not disconnect Meta Ads.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleDisconnectGoogle() {
+    setBusy('google-disc');
+    try {
+      const updated = await disconnectGoogleAds();
+      if (updated) {
+        setCfg(updated);
+        setGoogleEnabled(false);
+      }
+      onToast('Google Ads disconnected.');
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'MFA_REQUIRED' && onRequireStepUp) {
+        onRequireStepUp('Confirm it is you before disconnecting Google Ads.', () => handleDisconnectGoogle());
+        return;
+      }
+      onToast(err instanceof Error ? err.message : 'Could not disconnect Google Ads.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSaveGoogle(payload: Record<string, unknown>, okMsg: string) {
+    setBusy('google');
+    try {
+      const updated = await saveAdFeedbackConfig(payload);
+      setCfg(updated);
+      setGoogleEnabled(updated.googleEnabled);
+      setGoogleCustomerId(updated.googleCustomerId);
+      onToast(okMsg);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not save Google Ads settings.');
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleTest(platform: 'meta' | 'google') {
-    setTesting(platform);
+    setBusy(`test-${platform}`);
     try {
       const res = await testAdFeedback(platform);
       await load();
       onToast(
         res.ok
           ? `${platform === 'meta' ? 'Meta' : 'Google'} test purchase sent.`
-          : res.result.errorMessage || 'Test event skipped or rejected.',
+          : res.result.errorMessage || 'Connect first before sending a test.',
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Test failed.');
     } finally {
-      setTesting(null);
+      setBusy(null);
     }
   }
-
-  async function handleSaveSurvey(e: FormEvent) {
-    e.preventDefault();
-    const choices = surveyChoicesText
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    try {
-      const saved = await saveSurveyConfig({
-        enabled: surveyEnabled,
-        question: surveyQuestion.trim() || 'How did you hear about us?',
-        choices: choices.length > 0 ? choices : ['Instagram', 'Google Search', 'Creator', 'ChatGPT / AI'],
-      });
-      setSurvey(saved);
-      onToast('Saved post-purchase survey settings.');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not save survey settings.');
-    }
-  }
-
-  const surveySnippet = survey
-    ? `<script>fetch("${survey.endpointUrl}",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({answer:"TikTok / Creator"})});</script>`
-    : '';
 
   return (
     <div id="ad-sync-view" style={{ display: 'grid', gap: 18 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <div className="eyebrow">Better ad targeting</div>
-          <h1 className="page-title">Ad Sync &amp; Survey</h1>
+          <div className="eyebrow">Ad platforms</div>
+          <h1 className="page-title">Ad Sync</h1>
           <p className="page-subtitle">
-            Send verified net purchases (after tax and refunds) back to Meta and Google, and ask buyers where they heard about you.
+            Connect Meta and Google in one click so ads learn from kept orders after tax and refunds.
           </p>
         </div>
       </div>
 
-      <form onSubmit={handleSaveAds} className="split-2" style={{ alignItems: 'start' }}>
-        <div className="surface-card" style={{ display: 'grid', gap: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+      <div className="split-2" style={{ alignItems: 'start' }}>
+        {/* Meta Ads Card */}
+        <div className="surface-card" id="meta-sync-card" style={{ display: 'grid', gap: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
             <div>
-              <strong style={{ fontSize: 15, display: 'block' }}>Meta Ad Sync</strong>
-              <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                {cfg?.sentMeta30d ?? 0} verified purchase(s) sent in 30 days
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 15.5 }}>Meta Ads</strong>
+                <span className={cfg?.metaConnected ? 'pill-yes' : 'pill-neutral'}>
+                  {cfg?.metaConnected ? 'Connected' : 'Not connected'}
+                </span>
+              </div>
+              <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                {cfg?.metaConnected
+                  ? `${cfg.metaAccountName || 'Meta'} · ${cfg.sentMeta30d} sent in 30 days`
+                  : 'Sends net sales (after tax and refunds) straight to your Meta Pixel.'}
               </span>
             </div>
-            <button
-              id="meta-sync-toggle"
-              type="button"
-              aria-pressed={metaEnabled}
-              aria-label="Enable Meta Ad Sync"
-              className={`switch-btn ${metaEnabled ? 'on' : ''}`}
-              onClick={() => setMetaEnabled((v) => !v)}
-            >
-              <span className="switch-knob" />
-            </button>
+            {cfg?.metaConnected && (
+              <button
+                id="meta-sync-toggle"
+                type="button"
+                aria-pressed={metaEnabled}
+                aria-label="Enable Meta Ad Sync"
+                className={`switch-btn ${metaEnabled ? 'on' : ''}`}
+                onClick={() => {
+                  const next = !metaEnabled;
+                  setMetaEnabled(next);
+                  void handleSaveMeta({ metaEnabled: next }, next ? 'Meta sync turned on.' : 'Meta sync paused.');
+                }}
+              >
+                <span className="switch-knob" />
+              </button>
+            )}
           </div>
-          <div className="field-group">
-            <label className="field-label" htmlFor="meta-pixel-id">Meta Pixel / Dataset ID</label>
-            <input
-              id="meta-pixel-id"
-              className="input mono"
-              value={metaPixelId}
-              onChange={(e) => setMetaPixelId(e.target.value)}
-              placeholder="123456789012345"
-            />
-          </div>
-          <div className="field-group">
-            <label className="field-label" htmlFor="meta-token">
-              Meta Access Token {cfg?.metaAccessTokenConfigured ? `(${cfg.metaAccessTokenPrefix})` : ''}
-            </label>
-            <input
-              id="meta-token"
-              className="input mono"
-              type="password"
-              value={metaToken}
-              onChange={(e) => setMetaToken(e.target.value)}
-              placeholder={cfg?.metaAccessTokenConfigured ? 'Leave blank to keep saved token' : 'Paste Meta token'}
-            />
-          </div>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-            <input
-              type="checkbox"
-              checked={metaIncludeEmail}
-              onChange={(e) => setMetaIncludeEmail(e.target.checked)}
-              style={{ marginTop: 2 }}
-            />
-            <span>
-              Allow hashed email matching (off by default). Brel stores tokens encrypted and sends no customer email unless you turn this on.
-            </span>
-          </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button id="ad-sync-save-btn" type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-              {saving ? 'Saving...' : 'Save Settings'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={testing !== null}
-              onClick={() => void handleTest('meta')}
-            >
-              <Send size={13} /> {testing === 'meta' ? 'Sending...' : 'Send Test Event'}
-            </button>
-          </div>
+
+          {cfg?.metaConnected ? (
+            <div style={{ display: 'grid', gap: 12 }}>
+              {cfg.metaPixels.length > 0 && (
+                <div className="field-group">
+                  <label className="field-label" htmlFor="meta-pixel-select">Pixel / Dataset</label>
+                  <select
+                    id="meta-pixel-select"
+                    className="select"
+                    value={metaPixelId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMetaPixelId(val);
+                      void handleSaveMeta({ metaPixelId: val, metaEnabled: true }, 'Selected Meta Dataset.');
+                    }}
+                  >
+                    {cfg.metaPixels.map((px) => (
+                      <option key={px.id} value={px.id}>
+                        {px.name} ({px.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={metaIncludeEmail}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setMetaIncludeEmail(next);
+                    void handleSaveMeta({ metaIncludeHashedEmail: next }, 'Saved privacy choice.');
+                  }}
+                  style={{ marginTop: 2 }}
+                />
+                <span>Allow hashed email matching (off by default).</span>
+              </label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => void handleTest('meta')}
+                >
+                  <Send size={13} /> {busy === 'test-meta' ? 'Sending...' : 'Send Test Event'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => void handleDisconnectMeta()}
+                >
+                  <Unlink size={13} /> Disconnect
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: 12 }}>
+              <button
+                id="meta-oauth-connect-btn"
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ justifySelf: 'start' }}
+                disabled={!cfg?.metaOAuthConfigured}
+                onClick={() => startOAuth('/api/integrations/meta/oauth/start', 'Meta Ads')}
+              >
+                <ExternalLink size={14} /> Connect Meta Ads
+              </button>
+              {!cfg?.metaOAuthConfigured && (
+                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  One-click Meta login is not enabled yet. You can still connect below with your Dataset ID and token.
+                </p>
+              )}
+              <details style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink)' }}>
+                  Manual fallback (Dataset ID &amp; token)
+                </summary>
+                <form
+                  style={{ display: 'grid', gap: 10, marginTop: 10 }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveMeta(
+                      {
+                        metaEnabled: true,
+                        metaPixelId: metaPixelId.trim(),
+                        metaAccessToken: metaToken.trim(),
+                        metaIncludeHashedEmail: metaIncludeEmail,
+                      },
+                      'Meta Ads connected.',
+                    );
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    In Meta Events Manager, go to Settings, copy Dataset ID, then click Generate access token under Conversions API.
+                  </span>
+                  <input
+                    id="meta-pixel-id"
+                    className="input mono"
+                    value={metaPixelId}
+                    onChange={(e) => setMetaPixelId(e.target.value)}
+                    placeholder="Dataset ID (numbers only)"
+                    required
+                  />
+                  <input
+                    id="meta-token"
+                    className="input mono"
+                    type="password"
+                    value={metaToken}
+                    onChange={(e) => setMetaToken(e.target.value)}
+                    placeholder="Paste access token"
+                    required
+                  />
+                  <button type="submit" className="btn btn-secondary btn-sm" style={{ justifySelf: 'start' }} disabled={busy !== null}>
+                    Save Meta Connection
+                  </button>
+                </form>
+              </details>
+            </div>
+          )}
         </div>
 
-        <div className="surface-card" style={{ display: 'grid', gap: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        {/* Google Ads Card (1-click sign-in + 1-click CSV, zero developer tokens) */}
+        <div className="surface-card" id="google-sync-card" style={{ display: 'grid', gap: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
             <div>
-              <strong style={{ fontSize: 15, display: 'block' }}>Google Ad Sync</strong>
-              <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                {cfg?.sentGoogle30d ?? 0} verified purchase(s) sent in 30 days
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 15.5 }}>Google Ads</strong>
+                <span className={cfg?.googleConnected ? 'pill-yes' : 'pill-neutral'}>
+                  {cfg?.googleConnected ? 'Connected' : 'Ready via CSV'}
+                </span>
+              </div>
+              <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                {cfg?.googleConnected
+                  ? `${cfg.googleAccountName || 'Google Ads'} · ${cfg.sentGoogle30d} sent in 30 days`
+                  : 'Sign in once with Google, or download a ready upload file anytime.'}
               </span>
             </div>
-            <button
-              id="google-sync-toggle"
-              type="button"
-              aria-pressed={googleEnabled}
-              aria-label="Enable Google Ad Sync"
-              className={`switch-btn ${googleEnabled ? 'on' : ''}`}
-              onClick={() => setGoogleEnabled((v) => !v)}
-            >
-              <span className="switch-knob" />
-            </button>
+            {cfg?.googleConnected && cfg.googleHasDeveloperToken && (
+              <button
+                id="google-sync-toggle"
+                type="button"
+                aria-pressed={googleEnabled}
+                aria-label="Enable Google Ad Sync"
+                className={`switch-btn ${googleEnabled ? 'on' : ''}`}
+                onClick={() => {
+                  const next = !googleEnabled;
+                  setGoogleEnabled(next);
+                  void handleSaveGoogle({ googleEnabled: next }, next ? 'Google Ads sync turned on.' : 'Google Ads sync paused.');
+                }}
+              >
+                <span className="switch-knob" />
+              </button>
+            )}
           </div>
-          <div className="form-2col">
-            <div className="field-group">
-              <label className="field-label" htmlFor="google-customer-id">Google Ads Customer ID</label>
-              <input
-                id="google-customer-id"
-                className="input mono"
-                value={googleCustomerId}
-                onChange={(e) => setGoogleCustomerId(e.target.value)}
-                placeholder="123-456-7890"
-              />
+
+          {cfg?.googleConnected ? (
+            <div style={{ display: 'grid', gap: 12 }}>
+              {cfg.googleAccounts.length > 0 && (
+                <div className="field-group">
+                  <label className="field-label" htmlFor="google-account-select">Google Ads account</label>
+                  <select
+                    id="google-account-select"
+                    className="select"
+                    value={googleCustomerId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGoogleCustomerId(val);
+                      void handleSaveGoogle({ googleCustomerId: val }, 'Selected Google Ads account.');
+                    }}
+                  >
+                    {cfg.googleAccounts.map((a) => (
+                      <option key={a.customerId} value={a.customerId}>
+                        {a.name} ({a.customerId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {!cfg.googleHasDeveloperToken && (
+                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  Google account linked. Direct auto-upload turns on once Google Ads API access is active. Use the CSV download below anytime.
+                </p>
+              )}
+              <div className="field-group">
+                <label className="field-label" htmlFor="google-conv-name">Conversion action name for CSV upload</label>
+                <input
+                  id="google-conv-name"
+                  className="input"
+                  value={googleConvName}
+                  onChange={(e) => setGoogleConvName(e.target.value)}
+                  placeholder="Brel Purchase"
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <a
+                  id="google-ads-csv-btn"
+                  href={`/api/integrations/google-ads/conversions.csv?name=${encodeURIComponent(googleConvName.trim() || 'Brel Purchase')}`}
+                  className="btn btn-secondary btn-sm"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Download size={14} /> Download Google Ads CSV ({cfg.googleExportableGclidCount})
+                </a>
+                {cfg.googleHasDeveloperToken && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => void handleTest('google')}
+                  >
+                    <Send size={13} /> {busy === 'test-google' ? 'Sending...' : 'Send Test Event'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => void handleDisconnectGoogle()}
+                >
+                  <Unlink size={13} /> Disconnect
+                </button>
+              </div>
             </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor="google-action-id">Conversion Action ID</label>
-              <input
-                id="google-action-id"
-                className="input mono"
-                value={googleActionId}
-                onChange={(e) => setGoogleActionId(e.target.value)}
-                placeholder="987654321"
-              />
+          ) : (
+            <div style={{ display: 'grid', gap: 12 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  id="google-ads-oauth-connect-btn"
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!cfg?.googleOAuthConfigured}
+                  onClick={() => startOAuth('/api/integrations/google-ads/oauth/start', 'Google Ads')}
+                >
+                  <ExternalLink size={14} /> Connect Google Ads
+                </button>
+                <a
+                  id="google-ads-csv-btn"
+                  href={`/api/integrations/google-ads/conversions.csv?name=${encodeURIComponent(googleConvName.trim() || 'Brel Purchase')}`}
+                  className="btn btn-secondary btn-sm"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Download size={14} /> Download CSV ({cfg?.googleExportableGclidCount ?? 0} orders)
+                </a>
+              </div>
+              <div className="field-group">
+                <label className="field-label" htmlFor="google-conv-name">Conversion action name for CSV upload</label>
+                <input
+                  id="google-conv-name"
+                  className="input"
+                  value={googleConvName}
+                  onChange={(e) => setGoogleConvName(e.target.value)}
+                  placeholder="Brel Purchase"
+                />
+              </div>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                No tokens needed. Upload the CSV straight into Google Ads under Goals, Conversions, Uploads.
+              </p>
             </div>
-          </div>
-          <div className="field-group">
-            <label className="field-label" htmlFor="google-dev-token">
-              Developer Token {cfg?.googleDeveloperTokenConfigured ? `(${cfg.googleDeveloperTokenPrefix})` : ''}
-            </label>
-            <input
-              id="google-dev-token"
-              className="input mono"
-              type="password"
-              value={googleDevToken}
-              onChange={(e) => setGoogleDevToken(e.target.value)}
-              placeholder={cfg?.googleDeveloperTokenConfigured ? 'Saved (encrypted)' : 'Paste developer token'}
-            />
-          </div>
-          <div className="field-group">
-            <label className="field-label" htmlFor="google-access-token">
-              Access Token {cfg?.googleAccessTokenConfigured ? `(${cfg.googleAccessTokenPrefix})` : ''}
-            </label>
-            <input
-              id="google-access-token"
-              className="input mono"
-              type="password"
-              value={googleAccessToken}
-              onChange={(e) => setGoogleAccessToken(e.target.value)}
-              placeholder={cfg?.googleAccessTokenConfigured ? 'Saved (encrypted)' : 'Paste access token'}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-              {saving ? 'Saving...' : 'Save Settings'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={testing !== null}
-              onClick={() => void handleTest('google')}
-            >
-              <Send size={13} /> {testing === 'google' ? 'Sending...' : 'Send Test Event'}
-            </button>
-          </div>
+          )}
         </div>
-      </form>
+      </div>
 
       {(cfg?.recentLogs ?? []).length > 0 && (
         <div className="surface-card v2-table-card">
@@ -355,68 +503,6 @@ export function AdSyncView({ onRequireStepUp, onToast }: AdSyncViewProps) {
           </div>
         </div>
       )}
-
-      <form onSubmit={handleSaveSurvey} className="surface-card" style={{ display: 'grid', gap: 12 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div>
-            <strong style={{ fontSize: 15, display: 'block' }}>Post-Purchase Survey</strong>
-            <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-              {surveySummary ? `${surveySummary.totalResponses} responses collected` : 'Ask buyers where they found you on the thank-you page.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            aria-pressed={surveyEnabled}
-            aria-label="Enable post-purchase survey"
-            className={`switch-btn ${surveyEnabled ? 'on' : ''}`}
-            onClick={() => setSurveyEnabled((v) => !v)}
-          >
-            <span className="switch-knob" />
-          </button>
-        </div>
-
-        <div className="field-group">
-          <label className="field-label" htmlFor="survey-question-input">Question</label>
-          <input
-            id="survey-question-input"
-            className="input"
-            value={surveyQuestion}
-            onChange={(e) => setSurveyQuestion(e.target.value)}
-          />
-        </div>
-        <div className="field-group">
-          <label className="field-label" htmlFor="survey-choices-input">Choices (one per line)</label>
-          <textarea
-            id="survey-choices-input"
-            className="input"
-            rows={4}
-            value={surveyChoicesText}
-            onChange={(e) => setSurveyChoicesText(e.target.value)}
-          />
-        </div>
-        {survey && (
-          <div className="sandbox-preview" style={{ gap: 10 }}>
-            <code className="mono" style={{ border: 'none', background: 'none', padding: 0, fontSize: 11.5, wordBreak: 'break-all', flex: 1 }}>
-              {surveySnippet}
-            </code>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                void navigator.clipboard.writeText(surveySnippet);
-                setCopied(true);
-                onToast('Copied survey snippet.');
-                window.setTimeout(() => setCopied(false), 1500);
-              }}
-            >
-              {copied ? <Check size={13} /> : <Copy size={13} />} Copy
-            </button>
-          </div>
-        )}
-        <button id="survey-save-btn" type="submit" className="btn btn-primary btn-sm" style={{ justifySelf: 'start' }}>
-          Save Survey
-        </button>
-      </form>
     </div>
   );
 }

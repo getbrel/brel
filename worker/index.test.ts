@@ -4240,7 +4240,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     void shopCfg.pixelToken;
   });
 
-  it('runs Brel v2 Step 2 encrypted ad-sync settings, ad-spend CSV import, and public survey capture', async () => {
+  it('runs Brel v2 Step 2 encrypted ad-sync settings, ad-spend CSV import, and Google Ads CSV export', async () => {
     const env = createMemoryWorkspaceEnv();
     const cookie = await loginDevSession(env, 'adsync-owner@gmail.com');
 
@@ -4299,23 +4299,110 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(((await csvRes.json()) as { imported: number }).imported).toBe(1);
 
-    // Public post-purchase survey endpoint captures answers without login
-    const srvCfgRes = await app.request('/api/survey/config', { headers: { Cookie: cookie } }, env);
-    const srvCfg = ((await srvCfgRes.json()) as { config: { sitePixelToken: string } }).config;
-    const submitRes = await app.request(
-      `/api/pixel/survey/${srvCfg.sitePixelToken}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answer: 'ChatGPT / AI', landingPath: '/serum' }),
-      },
-      env,
-    );
-    expect(submitRes.status).toBe(201);
+    // Google Ads Offline Conversion CSV download works with zero developer token
+    const gCsvRes = await app.request('/api/integrations/google-ads/conversions.csv?name=Store+Sale', { headers: { Cookie: cookie } }, env);
+    expect(gCsvRes.status).toBe(200);
+    expect(await gCsvRes.text()).toContain('Parameters:TimeZone=UTC');
+  });
 
-    const sumRes = await app.request('/api/survey/summary', { headers: { Cookie: cookie } }, env);
-    const sumJson = (await sumRes.json()) as { totalResponses: number; breakdown: Array<{ answer: string; count: number }> };
-    expect(sumJson.totalResponses).toBe(1);
-    expect(sumJson.breakdown[0]).toMatchObject({ answer: 'ChatGPT / AI', count: 1 });
+  it('completes 1-click Meta and Google Ads OAuth callbacks with encrypted tokens and auto-discovery', async () => {
+    const env = createMemoryWorkspaceEnv('test-secret-ad-oauth', {
+      META_APP_ID: 'meta_app_test',
+      META_APP_SECRET: 'meta_secret_test',
+      GOOGLE_CLIENT_ID: 'google_client_test',
+      GOOGLE_CLIENT_SECRET: 'google_secret_test',
+      GOOGLE_ADS_DEVELOPER_TOKEN: 'platform_dev_tok_test',
+    });
+    const cookie = await loginDevSession(env, 'oneclick-owner@gmail.com');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes('graph.facebook.com/v21.0/oauth/access_token')) {
+        return new Response(JSON.stringify({ access_token: 'meta_ll_secret_token_abc' }), { status: 200 });
+      }
+      if (u.includes('graph.facebook.com/v21.0/me/adaccounts')) {
+        return new Response(
+          JSON.stringify({
+            data: [{ id: 'act_1', name: 'Luma Skin Ads', adspixels: { data: [{ id: '9988776655', name: 'Main Store Pixel' }] } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('oauth2.googleapis.com/token')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'gads_access_secret_xyz',
+            refresh_token: 'gads_refresh_secret_xyz',
+            expires_in: 3600,
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('openidconnect.googleapis.com/v1/userinfo')) {
+        return new Response(JSON.stringify({ email: 'ads@lumaskin.example' }), { status: 200 });
+      }
+      if (u.includes('googleads.googleapis.com/v18/customers:listAccessibleCustomers')) {
+        return new Response(JSON.stringify({ resourceNames: ['customers/1234567890'] }), { status: 200 });
+      }
+      return origFetch(input);
+    }) as typeof fetch;
+
+    try {
+      // Meta 1-click start -> callback
+      const metaStart = await app.request('https://getbrel.com/api/integrations/meta/oauth/start', { headers: { Cookie: cookie } }, env);
+      expect(metaStart.status).toBe(302);
+      const metaLoc = new URL(metaStart.headers.get('Location')!);
+      const metaState = metaLoc.searchParams.get('state')!;
+      const metaCookie = (metaStart.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+      const metaCb = await app.request(
+        `https://getbrel.com/api/integrations/meta/oauth/callback?code=meta_code_1&state=${encodeURIComponent(metaState)}`,
+        { headers: { Cookie: `${cookie}; ${metaCookie}` } },
+        env,
+      );
+      expect(metaCb.status).toBe(302);
+      expect(metaCb.headers.get('Location')).toBe('/?tab=ads&meta=connected');
+
+      // Google Ads 1-click start -> callback (PKCE S256)
+      const gStart = await app.request('https://getbrel.com/api/integrations/google-ads/oauth/start', { headers: { Cookie: cookie } }, env);
+      expect(gStart.status).toBe(302);
+      const gLoc = new URL(gStart.headers.get('Location')!);
+      const gState = gLoc.searchParams.get('state')!;
+      const gCookie = (gStart.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+      const gCb = await app.request(
+        `https://getbrel.com/api/integrations/google-ads/oauth/callback?code=g_code_1&state=${encodeURIComponent(gState)}`,
+        { headers: { Cookie: `${cookie}; ${gCookie}` } },
+        env,
+      );
+      expect(gCb.status).toBe(302);
+      expect(gCb.headers.get('Location')).toBe('/?tab=ads&google_ads=connected');
+
+      // GET config exposes auto-discovered pixel/account and ZERO raw secrets
+      const cfgText = await (await app.request('/api/integrations/ad-feedback', { headers: { Cookie: cookie } }, env)).text();
+      expect(cfgText).not.toContain('meta_ll_secret_token_abc');
+      expect(cfgText).not.toContain('gads_access_secret_xyz');
+      expect(cfgText).not.toContain('gads_refresh_secret_xyz');
+      expect(cfgText).not.toContain('platform_dev_tok_test');
+      const cfgJson = JSON.parse(cfgText) as {
+        config: {
+          metaConnected: boolean;
+          metaPixelId: string;
+          metaPixels: Array<{ id: string; name: string }>;
+          googleConnected: boolean;
+          googleCustomerId: string;
+          googleAccountName: string;
+          googleHasDeveloperToken: boolean;
+        };
+      };
+      expect(cfgJson.config.metaConnected).toBe(true);
+      expect(cfgJson.config.metaPixelId).toBe('9988776655');
+      expect(cfgJson.config.metaPixels[0]!.name).toBe('Main Store Pixel');
+      expect(cfgJson.config.googleConnected).toBe(true);
+      expect(cfgJson.config.googleCustomerId).toBe('1234567890');
+      expect(cfgJson.config.googleAccountName).toBe('ads@lumaskin.example');
+      expect(cfgJson.config.googleHasDeveloperToken).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

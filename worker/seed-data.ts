@@ -344,7 +344,6 @@ export async function seedWorkspaceDatabase(
   sql.exec('DELETE FROM partners');
   sql.exec('DELETE FROM ad_conversion_logs');
   sql.exec('DELETE FROM ad_spend_entries');
-  sql.exec('DELETE FROM survey_responses');
 
   const nowIso = new Date(now).toISOString();
 
@@ -1027,7 +1026,7 @@ export async function seedWorkspaceDatabase(
     );
   }
 
-  // Seed Brel v2 Step 2: Ad Spend, Ad Conversion Sync Logs & Post-Purchase Survey Responses
+  // Seed Brel v2 Step 2: Ad Spend & Ad Conversion Sync Logs
   const seedSpend = [
     { id: 'spd_m1', date: pastDate(12).slice(0, 10), platform: 'meta', camp: 'spring_retarget', cents: 11200 },
     { id: 'spd_g1', date: pastDate(10).slice(0, 10), platform: 'google', camp: 'serum_high_intent', cents: 8400 },
@@ -1063,29 +1062,6 @@ export async function seedWorkspaceDatabase(
       l.val,
       l.ts,
     );
-  }
-
-  const surveyAnswers = [
-    { answer: 'TikTok / Creator', count: 14 },
-    { answer: 'Instagram', count: 11 },
-    { answer: 'Google Search', count: 8 },
-    { answer: 'ChatGPT / AI', count: 4 },
-    { answer: 'Friend or Word of Mouth', count: 3 },
-  ];
-  let sIdx = 0;
-  for (const sa of surveyAnswers) {
-    for (let k = 0; k < sa.count; k += 1) {
-      sIdx += 1;
-      sql.exec(
-        `INSERT INTO survey_responses (id, sale_id, order_id, answer, other_text, landing_path, created_at)
-         VALUES (?, ?, ?, ?, '', '/serum', ?)`,
-        `srv_seed_${sIdx}`,
-        `sal_srv_${sIdx}`,
-        `59${String(sIdx).padStart(2, '0')}`,
-        sa.answer,
-        pastDate(Math.max(1, sIdx % 25)),
-      );
-    }
   }
 
   return { links: SEED_PLAN.links.length + 1, events: totalEvents, portalTokens };

@@ -13,7 +13,6 @@ import {
   fetchPartnersDashboard,
   fetchSales,
   fetchSavedViews,
-  fetchSurveySummary,
   fetchTags,
   fetchUtmTemplates,
   formatShortLinkDisplay,
@@ -32,7 +31,6 @@ import {
   type SavedViewRecord,
   type SessionUser,
   type ShortLinkRecord,
-  type SurveySummaryResponse,
   type TagRecord,
   type UtmTemplateRecord,
 } from './api.js';
@@ -112,7 +110,6 @@ function AuthenticatedApp() {
   const [partnersInitialFilter, setPartnersInitialFilter] = useState<PartnerFilter>('all');
   const [adSpend, setAdSpend] = useState<AdSpendEntryRecord[]>([]);
   const [adFeedback, setAdFeedback] = useState<AdFeedbackConfig | null>(null);
-  const [surveySummary, setSurveySummary] = useState<SurveySummaryResponse | null>(null);
   const [initialInspectSlug, setInitialInspectSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [datasetVersion, setDatasetVersion] = useState(0);
@@ -158,7 +155,7 @@ function AuthenticatedApp() {
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
     try {
-      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls, svws, prtDash, spd, adCfg, srvSum] = await Promise.all([
+      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls, svws, prtDash, spd, adCfg] = await Promise.all([
         fetchLinks(),
         fetchDomains().catch(() => ({ domains: [], cnameTarget: 'cname.brel.cc' })),
         fetchBillingStatus().catch(() => null),
@@ -172,7 +169,6 @@ function AuthenticatedApp() {
         fetchPartnersDashboard().catch(() => null),
         fetchAdSpend().catch(() => []),
         fetchAdFeedbackConfig().catch(() => null),
-        fetchSurveySummary().catch(() => null),
       ]);
       try {
         await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
@@ -193,7 +189,6 @@ function AuthenticatedApp() {
       setPartnersDashboard(prtDash);
       setAdSpend(spd);
       setAdFeedback(adCfg);
-      setSurveySummary(srvSum);
       setDatasetVersion((v) => v + 1);
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -275,6 +270,19 @@ function AuthenticatedApp() {
     } else if (tab === 'agents' || tab === 'agent') {
       setActivePage('connections');
       setConnectionsTab('agent');
+    } else if (tab === 'ads') {
+      setActivePage('connections');
+      setConnectionsTab('ads');
+      if (params.get('meta') === 'connected') {
+        showToast('Meta Ads connected!');
+        window.history.replaceState({}, '', '/');
+      } else if (params.get('google_ads') === 'connected') {
+        showToast('Google Ads connected!');
+        window.history.replaceState({}, '', '/');
+      } else if (params.get('ad_error')) {
+        showToast(params.get('ad_error') || 'Ad connection canceled.');
+        window.history.replaceState({}, '', '/');
+      }
     } else if (tab === 'links') {
       setActivePage('campaigns');
       setCampaignsTab('links');
@@ -491,7 +499,6 @@ function AuthenticatedApp() {
               }}
               partnersDashboard={partnersDashboard}
               adSpend={adSpend}
-              surveySummary={surveySummary}
               hasActiveDomain={Boolean(activeDefaultDomain)}
               loading={loading}
               showWalkthroughBanner={!walkthroughDismissed}

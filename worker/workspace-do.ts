@@ -36,13 +36,11 @@ import type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
-  SurveyConfig,
-  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 } from './types.js';
 
-import { parseAdSpendCsv } from './ad-feedback.js';
+import { buildGoogleAdsOfflineCsv, parseAdSpendCsv } from './ad-feedback.js';
 import { decryptSecret, encryptSecret, isCurrentSecretVersion } from './auth-crypto.js';
 import { handleAuthStoreRequest } from './auth-store.js';
 import { isProductionEnv } from './cf-access.js';
@@ -93,6 +91,11 @@ export interface BrelEnv extends BaseWorkerEnv {
   SHOPIFY_PUBLIC_BASE?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_OAUTH_SANDBOX_BASE?: string;
+  GOOGLE_ADS_DEVELOPER_TOKEN?: string;
+  GOOGLE_ADS_OAUTH_SANDBOX_BASE?: string;
   DATA_ENCRYPTION_KEY?: string;
   DATA_ENCRYPTION_KEY_PREV?: string;
   RESEND_API_KEY?: string;
@@ -761,7 +764,7 @@ export class LinkWorkspaceDO {
       )
     `);
 
-    // Brel v2 Step 2: Server-Side Ad Feedback Logs, Ad Spend & Post-Purchase Survey
+    // Brel v2 Step 2: Server-Side Ad Feedback Logs & Ad Spend
     this.state.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS ad_conversion_logs (
         id TEXT PRIMARY KEY,
@@ -792,19 +795,6 @@ export class LinkWorkspaceDO {
       )
     `);
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_ad_spend_date ON ad_spend_entries(spend_date)`);
-
-    this.state.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS survey_responses (
-        id TEXT PRIMARY KEY,
-        sale_id TEXT NOT NULL DEFAULT '',
-        order_id TEXT NOT NULL DEFAULT '',
-        answer TEXT NOT NULL,
-        other_text TEXT NOT NULL DEFAULT '',
-        landing_path TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL
-      )
-    `);
-    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_survey_resp_ts ON survey_responses(created_at)`);
 
     const geoMigrationDone = this.state.storage.sql
       .exec(`SELECT value FROM integration_settings WHERE key = 'migration_backfill_conversion_geo_v1' LIMIT 1`)
@@ -2254,19 +2244,45 @@ export class LinkWorkspaceDO {
     const googleCount = this.state.storage.sql
       .exec(`SELECT COUNT(*) AS cnt FROM ad_conversion_logs WHERE platform = 'google' AND status = 'sent' AND created_at >= ?`, cutoff30d)
       .toArray()[0];
+    const gclidOrdersRow = this.state.storage.sql
+      .exec(
+        `SELECT COUNT(*) AS cnt FROM sales_records
+         WHERE gclid != '' AND status NOT IN ('refunded', 'disputed', 'dispute_lost') AND effective_cents > 0`,
+      )
+      .toArray()[0];
+
+    const metaPixels = parseJsonSafe<Array<{ id: string; name: string }>>(
+      this.getSetting('ad_meta_pixels_json'),
+      [],
+    );
+    const googleAccounts = parseJsonSafe<Array<{ customerId: string; name: string }>>(
+      this.getSetting('ad_google_accounts_json'),
+      [],
+    );
+    const googleRefreshEnc = this.getSetting('ad_google_refresh_token_enc');
 
     const config: AdFeedbackConfig = {
       metaEnabled: this.getSetting('ad_meta_enabled') === '1',
+      metaOAuthConfigured: false,
+      metaConnected: Boolean(metaAccessEnc),
+      metaAccountName: this.getSetting('ad_meta_account_name'),
+      metaPixels: Array.isArray(metaPixels) ? metaPixels : [],
       metaPixelId: this.getSetting('ad_meta_pixel_id'),
       metaAccessTokenConfigured: Boolean(metaAccessEnc),
       metaAccessTokenPrefix: this.getSetting('ad_meta_access_token_prefix') || null,
       metaIncludeHashedEmail: this.getSetting('ad_meta_include_hashed_email') === '1',
       googleEnabled: this.getSetting('ad_google_enabled') === '1',
+      googleOAuthConfigured: false,
+      googleConnected: Boolean(googleAccessEnc || googleRefreshEnc),
+      googleAccountName: this.getSetting('ad_google_account_name'),
+      googleAccounts: Array.isArray(googleAccounts) ? googleAccounts : [],
+      googleHasDeveloperToken: false,
+      googleExportableGclidCount: Number(gclidOrdersRow?.cnt) || 0,
       googleCustomerId: this.getSetting('ad_google_customer_id'),
       googleConversionActionId: this.getSetting('ad_google_conversion_action_id'),
       googleDeveloperTokenConfigured: Boolean(googleDevEnc),
       googleDeveloperTokenPrefix: this.getSetting('ad_google_dev_token_prefix') || null,
-      googleAccessTokenConfigured: Boolean(googleAccessEnc),
+      googleAccessTokenConfigured: Boolean(googleAccessEnc || googleRefreshEnc),
       googleAccessTokenPrefix: this.getSetting('ad_google_access_token_prefix') || null,
       sentMeta30d: Number(metaCount?.cnt) || 0,
       sentGoogle30d: Number(googleCount?.cnt) || 0,
@@ -2293,39 +2309,28 @@ export class LinkWorkspaceDO {
     metaAccessToken: string;
     googleDeveloperToken: string;
     googleAccessToken: string;
+    googleRefreshToken: string;
+    googleAccessExpiresAt: string;
   }> {
     const keys = this.resolveEncryptionKeys(request);
     const { config } = this.getAdFeedbackConfig(request);
     const metaEnc = this.getSetting('ad_meta_access_token_enc');
     const gDevEnc = this.getSetting('ad_google_dev_token_enc');
     const gAccEnc = this.getSetting('ad_google_access_token_enc');
-    const [metaAccessToken, googleDeveloperToken, googleAccessToken] = await Promise.all([
+    const gRefEnc = this.getSetting('ad_google_refresh_token_enc');
+    const [metaAccessToken, googleDeveloperToken, googleAccessToken, googleRefreshToken] = await Promise.all([
       metaEnc ? decryptSecret(metaEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
       gDevEnc ? decryptSecret(gDevEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
       gAccEnc ? decryptSecret(gAccEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
+      gRefEnc ? decryptSecret(gRefEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
     ]);
-    return { config, metaAccessToken, googleDeveloperToken, googleAccessToken };
-  }
-
-  private getSurveyConfig(originHint = ''): SurveyConfig {
-    const token = this.ensureSitePixelToken();
-    const rawChoices = this.getSetting('survey_choices_json');
-    const parsed = parseJsonSafe<string[]>(rawChoices, [
-      'TikTok / Creator',
-      'Instagram',
-      'Google Search',
-      'ChatGPT / AI',
-      'Friend or Word of Mouth',
-      'Email Newsletter',
-    ]);
-    const choices = Array.isArray(parsed) && parsed.length > 0 ? parsed : ['Instagram', 'Google Search', 'Creator', 'ChatGPT / AI'];
-    const base = originHint || 'https://getbrel.com';
     return {
-      enabled: this.getSetting('survey_enabled') !== '0',
-      question: this.getSetting('survey_question') || 'How did you hear about us?',
-      choices,
-      sitePixelToken: token,
-      endpointUrl: `${base}/api/pixel/survey/${encodeURIComponent(token)}`,
+      config,
+      metaAccessToken,
+      googleDeveloperToken,
+      googleAccessToken,
+      googleRefreshToken,
+      googleAccessExpiresAt: this.getSetting('ad_google_access_expires_at'),
     };
   }
 
@@ -5094,7 +5099,6 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       this.state.storage.sql.exec('DELETE FROM partners');
       this.state.storage.sql.exec('DELETE FROM ad_conversion_logs');
       this.state.storage.sql.exec('DELETE FROM ad_spend_entries');
-      this.state.storage.sql.exec('DELETE FROM survey_responses');
       return Response.json({ ok: true });
     }
 
@@ -6820,7 +6824,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-    // ─── BREL V2 STEP 2: AD FEEDBACK, AD SPEND & POST-PURCHASE SURVEY ────────
+    // ─── BREL V2 STEP 2: AD FEEDBACK & AD SPEND ──────────────────────────────────
     if (path === '/integrations/ad-feedback' && request.method === 'GET') {
       const { config } = this.getAdFeedbackConfig(request);
       return Response.json({ ok: true, config });
@@ -6850,9 +6854,44 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       if (body.clearMetaToken === true) {
         this.setSetting('ad_meta_access_token_enc', '');
         this.setSetting('ad_meta_access_token_prefix', '');
+        this.setSetting('ad_meta_account_name', '');
+        this.setSetting('ad_meta_pixels_json', '[]');
+        this.setSetting('ad_meta_enabled', '0');
+      }
+      if (typeof body.metaAccountName === 'string') {
+        this.setSetting('ad_meta_account_name', body.metaAccountName.trim().slice(0, 120));
+      }
+      if (Array.isArray(body.metaPixels)) {
+        const cleanPixels = body.metaPixels
+          .map((p) => {
+            if (!p || typeof p !== 'object') return null;
+            const rec = p as Record<string, unknown>;
+            const id = typeof rec.id === 'string' ? rec.id.replace(/[^0-9]/g, '') : '';
+            const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 80) : '';
+            return id ? { id, name: name || `Dataset ${id}` } : null;
+          })
+          .filter((x): x is { id: string; name: string } => x !== null)
+          .slice(0, 50);
+        this.setSetting('ad_meta_pixels_json', JSON.stringify(cleanPixels));
       }
 
       if (typeof body.googleEnabled === 'boolean') this.setSetting('ad_google_enabled', body.googleEnabled ? '1' : '0');
+      if (typeof body.googleAccountName === 'string') {
+        this.setSetting('ad_google_account_name', body.googleAccountName.trim().slice(0, 120));
+      }
+      if (Array.isArray(body.googleAccounts)) {
+        const cleanAccts = body.googleAccounts
+          .map((a) => {
+            if (!a || typeof a !== 'object') return null;
+            const rec = a as Record<string, unknown>;
+            const customerId = typeof rec.customerId === 'string' ? rec.customerId.replace(/[^0-9]/g, '') : '';
+            const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 80) : '';
+            return customerId ? { customerId, name: name || `Account ${customerId}` } : null;
+          })
+          .filter((x): x is { customerId: string; name: string } => x !== null)
+          .slice(0, 50);
+        this.setSetting('ad_google_accounts_json', JSON.stringify(cleanAccts));
+      }
       if (typeof body.googleCustomerId === 'string') {
         this.setSetting('ad_google_customer_id', body.googleCustomerId.trim().slice(0, 32));
       }
@@ -6869,15 +6908,55 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         this.setSetting('ad_google_access_token_enc', await encryptSecret(tok, keys.primary));
         this.setSetting('ad_google_access_token_prefix', buildMaskSecret(tok) ?? 'configured');
       }
+      if (typeof body.googleRefreshToken === 'string' && body.googleRefreshToken.trim()) {
+        const tok = body.googleRefreshToken.trim();
+        this.setSetting('ad_google_refresh_token_enc', await encryptSecret(tok, keys.primary));
+      }
+      if (typeof body.googleAccessExpiresAt === 'string') {
+        this.setSetting('ad_google_access_expires_at', body.googleAccessExpiresAt.trim().slice(0, 40));
+      }
       if (body.clearGoogleTokens === true) {
         this.setSetting('ad_google_dev_token_enc', '');
         this.setSetting('ad_google_dev_token_prefix', '');
         this.setSetting('ad_google_access_token_enc', '');
         this.setSetting('ad_google_access_token_prefix', '');
+        this.setSetting('ad_google_refresh_token_enc', '');
+        this.setSetting('ad_google_access_expires_at', '');
+        this.setSetting('ad_google_account_name', '');
+        this.setSetting('ad_google_accounts_json', '[]');
+        this.setSetting('ad_google_enabled', '0');
       }
 
       const { config } = this.getAdFeedbackConfig(request);
       return Response.json({ ok: true, config });
+    }
+
+    if (path === '/integrations/google-ads/conversions.csv' && request.method === 'GET') {
+      const convName = sanitizeStr(url.searchParams.get('name'), 80) ?? 'Brel Purchase';
+      const rows = this.state.storage.sql
+        .exec(
+          `SELECT gclid, created_at, effective_cents, currency FROM sales_records
+           WHERE gclid != '' AND status NOT IN ('refunded', 'disputed', 'dispute_lost') AND effective_cents > 0
+           ORDER BY created_at DESC LIMIT 1000`,
+        )
+        .toArray();
+      const csv = buildGoogleAdsOfflineCsv(
+        convName,
+        rows.map((r) => ({
+          gclid: String(r.gclid),
+          conversionTimeIso: String(r.created_at),
+          netCents: Number(r.effective_cents) || 0,
+          currency: String(r.currency || 'USD'),
+        })),
+      );
+      return new Response(csv, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="brel-google-ads-conversions.csv"',
+          'Cache-Control': 'no-store',
+        },
+      });
     }
 
     if (path.startsWith('/sales/') && path.endsWith('/ad-feedback-context') && request.method === 'GET') {
@@ -7010,82 +7089,6 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       const id = decodeURIComponent(path.slice('/ad-spend/'.length));
       this.state.storage.sql.exec(`DELETE FROM ad_spend_entries WHERE id = ?`, id);
       return Response.json({ ok: true });
-    }
-
-    if (path === '/survey/config' && request.method === 'GET') {
-      const originHint = sanitizeStr(url.searchParams.get('origin'), 160) ?? '';
-      return Response.json({ ok: true, config: this.getSurveyConfig(originHint) });
-    }
-
-    if (path === '/survey/config' && request.method === 'PUT') {
-      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      if (typeof body.enabled === 'boolean') this.setSetting('survey_enabled', body.enabled ? '1' : '0');
-      if (typeof body.question === 'string' && body.question.trim()) {
-        this.setSetting('survey_question', body.question.trim().slice(0, 140));
-      }
-      if (Array.isArray(body.choices)) {
-        const clean = body.choices
-          .map((x) => sanitizeStr(x, 60))
-          .filter((x): x is string => Boolean(x))
-          .slice(0, 12);
-        if (clean.length > 0) this.setSetting('survey_choices_json', JSON.stringify(clean));
-      }
-      const originHint = sanitizeStr(url.searchParams.get('origin'), 160) ?? '';
-      return Response.json({ ok: true, config: this.getSurveyConfig(originHint) });
-    }
-
-    if (path === '/survey/summary' && request.method === 'GET') {
-      const rows = this.state.storage.sql
-        .exec(`SELECT * FROM survey_responses ORDER BY created_at DESC LIMIT 500`)
-        .toArray();
-      const counts = new Map<string, number>();
-      for (const r of rows) {
-        const ans = String(r.answer || 'Other');
-        counts.set(ans, (counts.get(ans) || 0) + 1);
-      }
-      const total = rows.length;
-      const breakdown = Array.from(counts.entries())
-        .map(([answer, count]) => ({
-          answer,
-          count,
-          pct: total > 0 ? Number(((count / total) * 100).toFixed(1)) : 0,
-        }))
-        .sort((a, b) => b.count - a.count);
-      const payload: SurveySummaryResponse = {
-        ok: true,
-        totalResponses: total,
-        breakdown,
-        recent: rows.slice(0, 15).map((r) => ({
-          id: String(r.id),
-          answer: String(r.answer),
-          otherText: String(r.other_text ?? ''),
-          landingPath: String(r.landing_path ?? ''),
-          createdAt: String(r.created_at),
-        })),
-      };
-      return Response.json(payload);
-    }
-
-    if (path === '/pixel/survey' && request.method === 'POST') {
-      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      const answer = sanitizeStr(body.answer, 80);
-      if (!answer) {
-        return Response.json({ ok: false, message: 'Survey answer required.' }, { status: 400 });
-      }
-      const id = `srv_${generateRandomSlug(10)}`;
-      const now = new Date().toISOString();
-      this.state.storage.sql.exec(
-        `INSERT INTO survey_responses (id, sale_id, order_id, answer, other_text, landing_path, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        sanitizeStr(body.saleId, 80) ?? '',
-        sanitizeStr(body.orderId, 80) ?? '',
-        answer,
-        sanitizeStr(body.otherText, 180) ?? '',
-        sanitizeStr(body.landingPath, 180) ?? '',
-        now,
-      );
-      return Response.json({ ok: true, id }, { status: 201 });
     }
 
     if (path === '/registry/clear-workspace' && request.method === 'POST') {

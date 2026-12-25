@@ -4624,21 +4624,3 @@ code {
   margin-top: 2px;
   color: var(--ink);
 }
-
-.v2-survey-row {
-  display: grid;
-  gap: 5px;
-}
-
-.v2-survey-bar-track {
-  height: 8px;
-  border-radius: 999px;
-  background: #f1ede4;
-  overflow: hidden;
-}
-
-.v2-survey-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: #0f5132;
-}
