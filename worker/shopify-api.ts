@@ -491,3 +491,60 @@ export async function registerShopifyWebPixel(
     return null;
   }
 }
+
+export async function createShopifyDiscountCode(
+  apiBase: string,
+  accessToken: string,
+  params: { code: string; percentOff: number; title: string },
+): Promise<{ created: boolean; code: string; warning?: string }> {
+  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!cleanCode) return { created: false, code: '', warning: 'Invalid discount code.' };
+  const pct = Math.max(0.01, Math.min(1, params.percentOff / 100));
+  try {
+    const data = await shopifyGraphql<{
+      discountCodeBasicCreate?: {
+        codeDiscountNode?: { id?: string };
+        userErrors?: Array<{ message?: string }>;
+      };
+    }>(
+      apiBase,
+      accessToken,
+      `mutation CreatePartnerCode($basicCodeDiscount: DiscountCodeBasicInput!) {
+        discountCodeBasicCreate(basicCodeDiscount: $basicCodeDiscount) {
+          codeDiscountNode { id }
+          userErrors { field message }
+        }
+      }`,
+      {
+        basicCodeDiscount: {
+          title: params.title.slice(0, 80) || `Brel Partner ${cleanCode}`,
+          code: cleanCode,
+          startsAt: new Date().toISOString(),
+          customerSelection: { all: true },
+          customerGets: {
+            value: { percentage: pct },
+            items: { all: true },
+          },
+          appliesOncePerCustomer: false,
+        },
+      },
+    );
+    const errs = data.discountCodeBasicCreate?.userErrors ?? [];
+    if (data.discountCodeBasicCreate?.codeDiscountNode?.id) {
+      return { created: true, code: cleanCode };
+    }
+    const msg = errs.map((e) => e.message).filter(Boolean).join('; ');
+    return { created: false, code: cleanCode, warning: msg || 'Create this code manually in Shopify Admin.' };
+  } catch (err) {
+    return {
+      created: false,
+      code: cleanCode,
+      warning:
+        err instanceof Error && /access denied|scope/i.test(err.message)
+          ? 'Shopify connection does not have discount write access yet. Add this code manually in Shopify Admin.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not create Shopify discount code.',
+    };
+  }
+}

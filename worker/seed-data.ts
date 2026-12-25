@@ -97,7 +97,7 @@ const SEED_PLAN: SeedPlan = {
       id: 'lnk_bio',
       key: 'bio',
       url: 'https://notion.so',
-      title: 'My Portfolio & Shop — Creator Hub',
+      title: 'My Portfolio & Shop, Creator Hub',
       description: 'Projects, templates, and contact links shared across Instagram and X.',
       image: '',
       folderId: 'fld_bio',
@@ -168,7 +168,7 @@ const SEED_PLAN: SeedPlan = {
       id: 'lnk_flyer_qr',
       key: 'flyer-qr',
       url: 'https://lu.ma',
-      title: 'Saturday Creative Workshop — RSVP',
+      title: 'Saturday Creative Workshop RSVP',
       description: 'Dynamic QR code printed on neighborhood posters and table cards.',
       image: '',
       folderId: 'fld_qr',
@@ -322,7 +322,10 @@ function pickWeighted<T extends { weight: number }>(items: T[], rand: () => numb
   return items[items.length - 1]!;
 }
 
-export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Promise<{ links: number; events: number }> {
+export async function seedWorkspaceDatabase(
+  sql: SqlStorage,
+  domain: string,
+): Promise<{ links: number; events: number; portalTokens: Array<{ partnerId: string; token: string }> }> {
   const now = Date.now();
   const rand = createRng(4829173);
 
@@ -335,6 +338,13 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
   sql.exec('DELETE FROM tags');
   sql.exec('DELETE FROM folders');
   sql.exec('DELETE FROM utm_templates');
+  sql.exec('DELETE FROM partner_commissions');
+  sql.exec('DELETE FROM hijack_flags');
+  sql.exec('DELETE FROM payout_batches');
+  sql.exec('DELETE FROM partners');
+  sql.exec('DELETE FROM ad_conversion_logs');
+  sql.exec('DELETE FROM ad_spend_entries');
+  sql.exec('DELETE FROM survey_responses');
 
   const nowIso = new Date(now).toISOString();
 
@@ -427,7 +437,7 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
       track_conversion, password_hash, expires_at, expired_url, ios, android, geo_json,
       test_variants_json, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
       comments, folder_id, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
-    ) VALUES (?, ?, 'pitch-deck', 'https://figma.com', 'Client & Sponsor Proposal (Password: preview2026)', 'Shared proposal link — password is preview2026', '', 1, 0, 0, 0, 1, ?, NULL, NULL, NULL, NULL, '{}', '[]', 'email', 'direct', 'client-proposal', NULL, NULL, 'Password is preview2026', 'fld_shares', 18, 4, 1, 14900, ?, ?, ?)`,
+    ) VALUES (?, ?, 'pitch-deck', 'https://figma.com', 'Client & Sponsor Proposal (Password: preview2026)', 'Shared proposal link (password is preview2026)', '', 1, 0, 0, 0, 1, ?, NULL, NULL, NULL, NULL, '{}', '[]', 'email', 'direct', 'client-proposal', NULL, NULL, 'Password is preview2026', 'fld_shares', 18, 4, 1, 14900, ?, ?, ?)`,
     extraProtectedId,
     domain,
     demoPasswordHash,
@@ -847,5 +857,236 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
     }
   }
 
-  return { links: SEED_PLAN.links.length + 1, events: totalEvents };
+  // Seed Brel v2 Step 1: 4 partners, commissions (including 1 US partner > $2,000 YTD), hijack flags & 1 paid batch
+  const portalTokens: Array<{ partnerId: string; token: string }> = [];
+  const seedPartners = [
+    {
+      id: 'prt_maya',
+      slug: 'starter-kit',
+      displayName: 'Maya Lin',
+      handle: '@maya',
+      email: 'maya@example.com',
+      country: 'US',
+      commissionType: 'percent',
+      commissionBps: 1500,
+      commissionFlatCents: 0,
+      holdDays: 14,
+      linkId: 'lnk_starter',
+      promoCode: 'KIT20',
+      payoutMethod: 'wise',
+      payoutRecipient: 'maya@example.com',
+      portalToken: 'pt_seed_maya2026',
+    },
+    {
+      id: 'prt_devon',
+      slug: 'bio',
+      displayName: 'Devon Brooks',
+      handle: '@devon',
+      email: 'devon@example.com',
+      country: 'US',
+      commissionType: 'percent',
+      commissionBps: 1500,
+      commissionFlatCents: 0,
+      holdDays: 14,
+      linkId: 'lnk_bio',
+      promoCode: 'SAVE20',
+      payoutMethod: 'mercury_ach',
+      payoutRecipient: 'devon@example.com',
+      portalToken: 'pt_seed_devon2026',
+    },
+    {
+      id: 'prt_priya',
+      slug: 'flyer-qr',
+      displayName: 'Priya Nair',
+      handle: '@priya',
+      email: 'priya@example.com',
+      country: 'GB',
+      commissionType: 'flat',
+      commissionBps: 0,
+      commissionFlatCents: 1800,
+      holdDays: 14,
+      linkId: 'lnk_flyer',
+      promoCode: 'FLYER10',
+      payoutMethod: 'wise',
+      payoutRecipient: 'priya@example.com',
+      portalToken: 'pt_seed_priya2026',
+    },
+    {
+      id: 'prt_alex',
+      slug: 'youtube-new',
+      displayName: 'Alex Rivera',
+      handle: '@alex',
+      email: 'alex@example.com',
+      country: 'US',
+      commissionType: 'percent',
+      commissionBps: 1200,
+      commissionFlatCents: 0,
+      holdDays: 14,
+      linkId: 'lnk_youtube',
+      promoCode: 'YOUTUBE15',
+      payoutMethod: 'paypal',
+      payoutRecipient: 'alex@example.com',
+      portalToken: 'pt_seed_alex2026',
+    },
+  ];
+
+  for (const sp of seedPartners) {
+    const tokenHash = await sha256Hex(sp.portalToken);
+    sql.exec(
+      `INSERT INTO partners (
+        id, slug, display_name, handle, email, country, status,
+        commission_type, commission_bps, commission_flat_cents, hold_days,
+        link_id, promo_code, payout_method, payout_recipient,
+        portal_token, portal_token_hash, self_buyer_keys_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+      sp.id,
+      sp.slug,
+      sp.displayName,
+      sp.handle,
+      sp.email,
+      sp.country,
+      sp.commissionType,
+      sp.commissionBps,
+      sp.commissionFlatCents,
+      sp.holdDays,
+      sp.linkId,
+      sp.promoCode,
+      sp.payoutMethod,
+      sp.payoutRecipient,
+      sp.portalToken,
+      tokenHash,
+      new Date(now - 60 * 86_400_000).toISOString(),
+      nowIso,
+    );
+    portalTokens.push({ partnerId: sp.id, token: sp.portalToken });
+  }
+
+  const pastDate = (daysAgo: number) => new Date(now - daysAgo * 86_400_000).toISOString();
+  const futureDate = (daysAhead: number) => new Date(now + daysAhead * 86_400_000).toISOString();
+
+  sql.exec(
+    `INSERT INTO payout_batches (id, period_label, total_cents, partner_count, rail, status, notes, created_at, paid_at)
+     VALUES ('bat_seed_nov', 'Nov 2026', 248500, 2, 'wise', 'paid', 'Sample prior payout batch', ?, ?)`,
+    pastDate(25),
+    pastDate(24),
+  );
+
+  const seedCommissions = [
+    { id: 'pcm_s1', partnerId: 'prt_maya', saleId: 'sal_seed_paid_1', orderId: '5801', linkId: 'lnk_starter', net: 1450000, comm: 217500, status: 'paid', clearsAt: pastDate(30), batch: 'bat_seed_nov', ts: pastDate(45) },
+    { id: 'pcm_s2', partnerId: 'prt_maya', saleId: 'sal_seed_clr_1', orderId: '5820', linkId: 'lnk_starter', net: 260000, comm: 39000, status: 'cleared', clearsAt: pastDate(3), batch: '', ts: pastDate(18) },
+    { id: 'pcm_s3', partnerId: 'prt_maya', saleId: 'sal_seed_pnd_1', orderId: '5844', linkId: 'lnk_starter', net: 95000, comm: 14250, status: 'pending', clearsAt: futureDate(9), batch: '', ts: pastDate(5) },
+    { id: 'pcm_s4', partnerId: 'prt_maya', saleId: 'sal_seed_hld_1', orderId: '5851', linkId: 'lnk_starter', net: 18000, comm: 2700, status: 'held_fraud', clearsAt: futureDate(11), batch: '', ts: pastDate(3) },
+    { id: 'pcm_s5', partnerId: 'prt_devon', saleId: 'sal_seed_paid_2', orderId: '5805', linkId: 'lnk_bio', net: 206667, comm: 31000, status: 'paid', clearsAt: pastDate(30), batch: 'bat_seed_nov', ts: pastDate(40) },
+    { id: 'pcm_s6', partnerId: 'prt_devon', saleId: 'sal_seed_clr_2', orderId: '5825', linkId: 'lnk_bio', net: 184000, comm: 27600, status: 'cleared', clearsAt: pastDate(2), batch: '', ts: pastDate(17) },
+    { id: 'pcm_s7', partnerId: 'prt_devon', saleId: 'sal_seed_hld_2', orderId: '5855', linkId: 'lnk_bio', net: 64000, comm: 9600, status: 'held_fraud', clearsAt: futureDate(12), batch: '', ts: pastDate(2) },
+    { id: 'pcm_s8', partnerId: 'prt_priya', saleId: 'sal_seed_clr_3', orderId: '5830', linkId: 'lnk_flyer', net: 68000, comm: 14400, status: 'cleared', clearsAt: pastDate(1), batch: '', ts: pastDate(16) },
+    { id: 'pcm_s9', partnerId: 'prt_priya', saleId: 'sal_seed_hld_3', orderId: '5858', linkId: 'lnk_flyer', net: 12000, comm: 1800, status: 'held_fraud', clearsAt: futureDate(13), batch: '', ts: pastDate(1) },
+    { id: 'pcm_s10', partnerId: 'prt_alex', saleId: 'sal_seed_pnd_2', orderId: '5849', linkId: 'lnk_youtube', net: 82000, comm: 9840, status: 'pending', clearsAt: futureDate(7), batch: '', ts: pastDate(7) },
+    { id: 'pcm_s11', partnerId: 'prt_alex', saleId: 'sal_seed_void_1', orderId: '5833', linkId: 'lnk_youtube', net: 0, comm: 0, status: 'voided_refund', clearsAt: pastDate(4), batch: '', ts: pastDate(14) },
+  ];
+  for (const c of seedCommissions) {
+    sql.exec(
+      `INSERT INTO partner_commissions (
+        id, partner_id, sale_id, order_id, link_id, net_amount_cents, commission_cents,
+        status, clears_at, payout_batch_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      c.id,
+      c.partnerId,
+      c.saleId,
+      c.orderId,
+      c.linkId,
+      c.net,
+      c.comm,
+      c.status,
+      c.clearsAt,
+      c.batch,
+      c.ts,
+      c.ts,
+    );
+  }
+
+  const seedFlags = [
+    { id: 'hjk_s1', saleId: 'sal_seed_hld_1', partnerId: 'prt_maya', reason: 'coupon_no_click', saved: 2700, details: 'KIT20 used at checkout with no link click in 30 days.', resolution: 'open', ts: pastDate(3) },
+    { id: 'hjk_s2', saleId: 'sal_seed_hld_2', partnerId: 'prt_devon', reason: 'code_leak_burst', saved: 9600, details: 'SAVE20 spiked to 6 coupon-only orders in 48 hours.', resolution: 'open', ts: pastDate(2) },
+    { id: 'hjk_s3', saleId: 'sal_seed_hld_3', partnerId: 'prt_priya', reason: 'self_referral', saved: 1800, details: 'Order buyer identifier matched partner account email.', resolution: 'open', ts: pastDate(1) },
+    { id: 'hjk_s4', saleId: 'sal_seed_void_1', partnerId: 'prt_alex', reason: 'refund_clawback', saved: 4200, details: 'Full refund reversed the commission automatically.', resolution: 'blocked', ts: pastDate(6) },
+  ];
+  for (const f of seedFlags) {
+    sql.exec(
+      `INSERT INTO hijack_flags (id, sale_id, partner_id, reason, saved_cents, details, resolution, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      f.id,
+      f.saleId,
+      f.partnerId,
+      f.reason,
+      f.saved,
+      f.details,
+      f.resolution,
+      f.ts,
+      f.resolution === 'blocked' ? f.ts : null,
+    );
+  }
+
+  // Seed Brel v2 Step 2: Ad Spend, Ad Conversion Sync Logs & Post-Purchase Survey Responses
+  const seedSpend = [
+    { id: 'spd_m1', date: pastDate(12).slice(0, 10), platform: 'meta', camp: 'spring_retarget', cents: 11200 },
+    { id: 'spd_g1', date: pastDate(10).slice(0, 10), platform: 'google', camp: 'serum_high_intent', cents: 8400 },
+  ];
+  for (const s of seedSpend) {
+    sql.exec(
+      `INSERT INTO ad_spend_entries (id, spend_date, platform, campaign_name, spend_cents, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'Sample ad spend', ?, ?)`,
+      s.id,
+      s.date,
+      s.platform,
+      s.camp,
+      s.cents,
+      nowIso,
+      nowIso,
+    );
+  }
+
+  const seedLogs = [
+    { id: 'acl_s1', saleId: 'sal_meta_1', plat: 'meta', evt: 'brel_sale_meta_1', tok: 'fbclid_seed_1', val: 6800, ts: pastDate(2) },
+    { id: 'acl_s2', saleId: 'sal_goog_1', plat: 'google', evt: 'brel_sale_goog_1', tok: 'gclid_seed_1', val: 8400, ts: pastDate(1) },
+  ];
+  for (const l of seedLogs) {
+    sql.exec(
+      `INSERT INTO ad_conversion_logs (
+        id, sale_id, platform, event_id, click_token, value_cents, currency, status, http_status, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'USD', 'sent', 200, '', ?)`,
+      l.id,
+      l.saleId,
+      l.plat,
+      l.evt,
+      l.tok,
+      l.val,
+      l.ts,
+    );
+  }
+
+  const surveyAnswers = [
+    { answer: 'TikTok / Creator', count: 14 },
+    { answer: 'Instagram', count: 11 },
+    { answer: 'Google Search', count: 8 },
+    { answer: 'ChatGPT / AI', count: 4 },
+    { answer: 'Friend or Word of Mouth', count: 3 },
+  ];
+  let sIdx = 0;
+  for (const sa of surveyAnswers) {
+    for (let k = 0; k < sa.count; k += 1) {
+      sIdx += 1;
+      sql.exec(
+        `INSERT INTO survey_responses (id, sale_id, order_id, answer, other_text, landing_path, created_at)
+         VALUES (?, ?, ?, ?, '', '/serum', ?)`,
+        `srv_seed_${sIdx}`,
+        `sal_srv_${sIdx}`,
+        `59${String(sIdx).padStart(2, '0')}`,
+        sa.answer,
+        pastDate(Math.max(1, sIdx % 25)),
+      );
+    }
+  }
+
+  return { links: SEED_PLAN.links.length + 1, events: totalEvents, portalTokens };
 }

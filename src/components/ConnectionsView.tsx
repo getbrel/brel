@@ -1,15 +1,16 @@
-import { Bot, CreditCard, Globe, Layers, ShoppingBag } from 'lucide-react';
+import { Bot, CreditCard, Globe, Layers, Megaphone, ShoppingBag } from 'lucide-react';
 import type {
   AgentKeyRecord,
   AuthMode,
   CustomDomainRecord,
   ShortLinkRecord,
 } from '../api.js';
+import { AdSyncView } from './AdSyncView.js';
 import { AgentsMcpView } from './AgentsMcpView.js';
 import { ConversionsView, type ExtensionTab } from './ConversionsView.js';
 import { DomainsView } from './DomainsView.js';
 
-export type ConnectionsSubTab = 'overview' | 'shopify' | 'stripe' | 'domains' | 'agent';
+export type ConnectionsSubTab = 'overview' | 'shopify' | 'stripe' | 'ads' | 'domains' | 'agent';
 
 interface ConnectionsViewProps {
   activeTab: ConnectionsSubTab;
@@ -34,6 +35,7 @@ const TABS: ReadonlyArray<{ key: ConnectionsSubTab; label: string; icon: typeof 
   { key: 'overview', label: 'Overview', icon: Layers },
   { key: 'shopify', label: 'Shopify', icon: ShoppingBag },
   { key: 'stripe', label: 'Stripe', icon: CreditCard },
+  { key: 'ads', label: 'Ad Sync', icon: Megaphone },
   { key: 'domains', label: 'Domains', icon: Globe },
   { key: 'agent', label: 'AI Agent', icon: Bot },
 ];
@@ -91,6 +93,13 @@ export function ConnectionsView({
           onClearShopifyError={onClearShopifyError}
           onRequireStepUp={onRequireStepUp}
           onReload={onReload}
+          onToast={onToast}
+        />
+      )}
+
+      {activeTab === 'ads' && (
+        <AdSyncView
+          onRequireStepUp={onRequireStepUp}
           onToast={onToast}
         />
       )}

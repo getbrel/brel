@@ -460,7 +460,7 @@ export interface AgentKeyRecord {
 export interface AgentActivityRecord {
   id: string;
   actor: string;
-  action: 'create_link' | 'update_link' | 'delete_link';
+  action: 'create_link' | 'update_link' | 'delete_link' | 'create_partner' | 'draft_payout_batch';
   linkId: string;
   slug: string;
   summary: string;
@@ -485,4 +485,205 @@ export interface EngagementSummary {
   topSources: Array<{ source: string; clicks: number }>;
   topDevices: Array<{ device: string; clicks: number }>;
   topCampaigns: Array<{ campaign: string; clicks: number }>;
+}
+
+// ─── Brel v2 Step 1: Anti-Hijack Partners, Creator Portal & Payout Batches ──
+
+export type PartnerCommissionType = 'percent' | 'flat';
+export type PartnerPayoutRail = 'wise' | 'mercury_ach' | 'paypal';
+export type PartnerCommissionStatus = 'pending' | 'cleared' | 'voided_refund' | 'held_fraud' | 'paid';
+export type HijackReason = 'coupon_no_click' | 'code_leak_burst' | 'self_referral' | 'refund_clawback';
+export type HijackResolution = 'open' | 'blocked' | 'dismissed';
+
+export interface PartnerRecord {
+  id: string;
+  slug: string;
+  displayName: string;
+  handle: string;
+  email: string;
+  country: string;
+  status: 'active' | 'paused';
+  commissionType: PartnerCommissionType;
+  commissionBps: number;
+  commissionFlatCents: number;
+  holdDays: number;
+  linkId: string;
+  linkSlug: string;
+  promoCode: string;
+  payoutMethod: PartnerPayoutRail;
+  payoutRecipient: string;
+  portalToken: string;
+  selfBuyerKeys: string[];
+  createdAt: string;
+  updatedAt: string;
+  clicks: number;
+  orders: number;
+  netSalesCents: number;
+  pendingCents: number;
+  clearedCents: number;
+  paidYtdCents: number;
+  heldFraudCents: number;
+  voidedRefundCents: number;
+  openFlagsCount: number;
+  requires1099: boolean;
+}
+
+export interface PartnerCommissionRecord {
+  id: string;
+  partnerId: string;
+  saleId: string;
+  orderId: string;
+  linkId: string;
+  netAmountCents: number;
+  commissionCents: number;
+  status: PartnerCommissionStatus;
+  clearsAt: string;
+  payoutBatchId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HijackFlagRecord {
+  id: string;
+  saleId: string;
+  partnerId: string;
+  partnerName: string;
+  partnerHandle: string;
+  promoCode: string;
+  reason: HijackReason;
+  savedCents: number;
+  details: string;
+  resolution: HijackResolution;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface PayoutBatchRecord {
+  id: string;
+  periodLabel: string;
+  totalCents: number;
+  partnerCount: number;
+  rail: PartnerPayoutRail;
+  status: 'draft' | 'exported' | 'paid';
+  notes: string;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface PartnersDashboardResponse {
+  ok: boolean;
+  partners: PartnerRecord[];
+  flags: HijackFlagRecord[];
+  batches: PayoutBatchRecord[];
+  summary: {
+    activePartners: number;
+    clearedCents: number;
+    pendingCents: number;
+    paidYtdCents: number;
+    cashProtectedCents: number;
+    openFlagsCount: number;
+    partnersOver1099Count: number;
+    year: number;
+  };
+}
+
+export interface PublicCreatorPortalPayload {
+  ok: boolean;
+  disabled?: boolean;
+  brandName: string;
+  partnerName: string;
+  handle: string;
+  shortUrl: string;
+  shortDisplay: string;
+  promoCode: string;
+  commissionLabel: string;
+  holdDays: number;
+  status: 'active' | 'paused';
+  totals: {
+    clicks: number;
+    orders: number;
+    netSalesCents: number;
+    pendingCents: number;
+    clearedCents: number;
+    paidYtdCents: number;
+    blockedHijacksCount: number;
+  };
+  recentCommissions: Array<{
+    id: string;
+    date: string;
+    netAmountCents: number;
+    commissionCents: number;
+    status: PartnerCommissionStatus;
+    clearsAt: string;
+  }>;
+}
+
+// ─── Brel v2 Step 2: Server-Side Ad Sync, Blended ROAS & Post-Purchase Survey ─
+
+export interface AdFeedbackConfig {
+  metaEnabled: boolean;
+  metaPixelId: string;
+  metaAccessTokenConfigured: boolean;
+  metaAccessTokenPrefix: string | null;
+  metaIncludeHashedEmail: boolean;
+  googleEnabled: boolean;
+  googleCustomerId: string;
+  googleConversionActionId: string;
+  googleDeveloperTokenConfigured: boolean;
+  googleDeveloperTokenPrefix: string | null;
+  googleAccessTokenConfigured: boolean;
+  googleAccessTokenPrefix: string | null;
+  sentMeta30d: number;
+  sentGoogle30d: number;
+  recentLogs: AdConversionLogRecord[];
+}
+
+export interface AdConversionLogRecord {
+  id: string;
+  saleId: string;
+  platform: 'meta' | 'google';
+  eventId: string;
+  clickToken: string;
+  valueCents: number;
+  currency: string;
+  status: 'sent' | 'failed' | 'skipped';
+  httpStatus: number;
+  errorMessage: string;
+  createdAt: string;
+}
+
+export interface AdSpendEntryRecord {
+  id: string;
+  spendDate: string;
+  platform: 'meta' | 'google' | 'tiktok' | 'other';
+  campaignName: string;
+  spendCents: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SurveyConfig {
+  enabled: boolean;
+  question: string;
+  choices: string[];
+  sitePixelToken: string;
+  endpointUrl: string;
+}
+
+export interface SurveySummaryResponse {
+  ok: boolean;
+  totalResponses: number;
+  breakdown: Array<{
+    answer: string;
+    count: number;
+    pct: number;
+  }>;
+  recent: Array<{
+    id: string;
+    answer: string;
+    otherText: string;
+    landingPath: string;
+    createdAt: string;
+  }>;
 }

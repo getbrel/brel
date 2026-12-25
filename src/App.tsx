@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Home, Megaphone, PlugZap, Plus, Users } from 'lucide-react';
 import {
+  fetchAdFeedbackConfig,
+  fetchAdSpend,
   fetchAgentKeys,
   fetchBillingStatus,
   fetchDomains,
@@ -8,12 +10,16 @@ import {
   fetchFolders,
   fetchLinks,
   fetchMe,
+  fetchPartnersDashboard,
   fetchSales,
   fetchSavedViews,
+  fetchSurveySummary,
   fetchTags,
   fetchUtmTemplates,
   formatShortLinkDisplay,
   logout,
+  type AdFeedbackConfig,
+  type AdSpendEntryRecord,
   type AgentKeyRecord,
   type AnalyticsEventRecord,
   type AnalyticsSaleRecord,
@@ -22,9 +28,11 @@ import {
   type CustomDomainRecord,
   type FolderRecord,
   type OAuthProvidersInfo,
+  type PartnersDashboardResponse,
   type SavedViewRecord,
   type SessionUser,
   type ShortLinkRecord,
+  type SurveySummaryResponse,
   type TagRecord,
   type UtmTemplateRecord,
 } from './api.js';
@@ -39,7 +47,8 @@ import { CommandPalette } from './components/CommandPalette.js';
 import { ConnectionsView, type ConnectionsSubTab } from './components/ConnectionsView.js';
 import { LinkBuilderModal } from './components/LinkBuilderModal.js';
 import { MfaGate } from './components/MfaGate.js';
-import { PartnersView } from './components/PartnersView.js';
+import { PartnersView, type PartnerFilter } from './components/PartnersView.js';
+import { PublicCreatorPortalView } from './components/PublicCreatorPortalView.js';
 import { PublicSponsorReportView } from './components/PublicSponsorReportView.js';
 import { SetupWalkthroughModal } from './components/SetupWalkthroughModal.js';
 import { Sidebar, type NavPage } from './components/Sidebar.js';
@@ -57,6 +66,12 @@ export function App() {
     const token = decodeURIComponent(path.slice('/s/'.length).replace(/\/+$/, ''));
     if (token) {
       return <PublicSponsorReportView token={token} />;
+    }
+  }
+  if (path.startsWith('/p/')) {
+    const token = decodeURIComponent(path.slice('/p/'.length).replace(/\/+$/, ''));
+    if (token) {
+      return <PublicCreatorPortalView token={token} />;
     }
   }
   return <AuthenticatedApp />;
@@ -93,6 +108,11 @@ function AuthenticatedApp() {
   const [events, setEvents] = useState<AnalyticsEventRecord[]>([]);
   const [sales, setSales] = useState<AnalyticsSaleRecord[]>([]);
   const [savedViews, setSavedViews] = useState<SavedViewRecord[]>([]);
+  const [partnersDashboard, setPartnersDashboard] = useState<PartnersDashboardResponse | null>(null);
+  const [partnersInitialFilter, setPartnersInitialFilter] = useState<PartnerFilter>('all');
+  const [adSpend, setAdSpend] = useState<AdSpendEntryRecord[]>([]);
+  const [adFeedback, setAdFeedback] = useState<AdFeedbackConfig | null>(null);
+  const [surveySummary, setSurveySummary] = useState<SurveySummaryResponse | null>(null);
   const [initialInspectSlug, setInitialInspectSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [datasetVersion, setDatasetVersion] = useState(0);
@@ -138,7 +158,7 @@ function AuthenticatedApp() {
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
     try {
-      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls, svws] = await Promise.all([
+      const [lnks, domRes, bilRes, tgs, flds, utms, keys, evts, sls, svws, prtDash, spd, adCfg, srvSum] = await Promise.all([
         fetchLinks(),
         fetchDomains().catch(() => ({ domains: [], cnameTarget: 'cname.brel.cc' })),
         fetchBillingStatus().catch(() => null),
@@ -149,6 +169,10 @@ function AuthenticatedApp() {
         fetchEvents(3500),
         fetchSales(2000).catch(() => []),
         fetchSavedViews().catch(() => []),
+        fetchPartnersDashboard().catch(() => null),
+        fetchAdSpend().catch(() => []),
+        fetchAdFeedbackConfig().catch(() => null),
+        fetchSurveySummary().catch(() => null),
       ]);
       try {
         await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
@@ -166,6 +190,10 @@ function AuthenticatedApp() {
       setEvents(evts);
       setSales(sls);
       setSavedViews(svws);
+      setPartnersDashboard(prtDash);
+      setAdSpend(spd);
+      setAdFeedback(adCfg);
+      setSurveySummary(srvSum);
       setDatasetVersion((v) => v + 1);
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -382,9 +410,9 @@ function AuthenticatedApp() {
 
   const activeDefaultDomain =
     domains.find((d) => d.status === 'active' && d.isDefault)?.hostname ?? null;
-  const partnerCount = links.filter(
-    (l) => Boolean((l.promoCode && l.promoCode.trim()) || (l.costCents !== null && l.costCents > 0)),
-  ).length;
+  const partnerCount =
+    partnersDashboard?.summary.activePartners ??
+    links.filter((l) => Boolean((l.promoCode && l.promoCode.trim()) || (l.costCents !== null && l.costCents > 0))).length;
 
   return (
     <div className="app-layout">
@@ -457,6 +485,13 @@ function AuthenticatedApp() {
                 setCampaignsTab(tab);
                 setActivePage('campaigns');
               }}
+              onOpenFlaggedPartners={() => {
+                setPartnersInitialFilter('flagged');
+                setActivePage('partners');
+              }}
+              partnersDashboard={partnersDashboard}
+              adSpend={adSpend}
+              surveySummary={surveySummary}
               hasActiveDomain={Boolean(activeDefaultDomain)}
               loading={loading}
               showWalkthroughBanner={!walkthroughDismissed}
@@ -478,24 +513,13 @@ function AuthenticatedApp() {
 
           {activePage === 'partners' && (
             <PartnersView
-              links={links}
+              key={partnersInitialFilter}
+              dashboard={partnersDashboard}
               defaultDomain={activeDefaultDomain}
               shortHost={shortHost}
               displayShortHost={displayShortHost}
-              userName={user.name}
-              onCreateLink={() => {
-                setEditingLink(null);
-                setBuilderOpen(true);
-              }}
-              onEditLink={(link) => {
-                setEditingLink(link);
-                setBuilderOpen(true);
-              }}
-              onInspectSlug={(slug) => {
-                setFilters((prev) => ({ ...prev, slug }));
-                setAnalyticsTab('overview');
-                setActivePage('home');
-              }}
+              initialFilter={partnersInitialFilter}
+              onReload={loadWorkspaceData}
               onToast={showToast}
             />
           )}
@@ -509,6 +533,8 @@ function AuthenticatedApp() {
               tags={tags}
               folders={folders}
               utmTemplates={utmTemplates}
+              adSpend={adSpend}
+              adFeedback={adFeedback}
               defaultDomain={activeDefaultDomain}
               shortHost={shortHost}
               displayShortHost={displayShortHost}

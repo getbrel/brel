@@ -1,5 +1,13 @@
-import type { AnalyticsEventRecord, EngagementSummary, FolderRecord, ShortLinkRecord } from './types.js';
-import { claimSlugInRegistry, releaseSlugInRegistry } from './registry.js';
+import type {
+  AnalyticsEventRecord,
+  EngagementSummary,
+  FolderRecord,
+  PartnersDashboardResponse,
+  PartnerRecord,
+  PayoutBatchRecord,
+  ShortLinkRecord,
+} from './types.js';
+import { claimSlugInRegistry, registerPartnerPortalToken, releaseSlugInRegistry } from './registry.js';
 import { normalizeSlug } from './utils.js';
 import type { BrelEnv } from './workspace-do.js';
 
@@ -147,6 +155,60 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'create_partner',
+    description:
+      'Onboard a creator or affiliate partner with a tracked short link, optional backup discount code, commission rate (percent or flat), refund hold days, and live mobile Creator Portal URL.',
+    inputSchema: {
+      type: 'object',
+      required: ['display_name'],
+      properties: {
+        display_name: { type: 'string', description: 'Partner name (e.g. "Maya Lin")' },
+        handle: { type: 'string', description: 'Social handle (e.g. "@maya")' },
+        email: { type: 'string', description: 'Partner email for payout batch and 1099 summary' },
+        country: { type: 'string', description: '2-letter country code (default "US")' },
+        url: { type: 'string', description: 'Destination store URL for their tracked short link' },
+        slug: { type: 'string', description: 'Optional short link slug (e.g. "maya")' },
+        promo_code: { type: 'string', description: 'Optional uppercase backup discount code (e.g. "MAYA15")' },
+        commission_type: { type: 'string', enum: ['percent', 'flat'], description: 'Percent of net sales or flat fee per order' },
+        commission_pct: { type: 'number', description: 'Commission percent when commission_type is percent (e.g. 15)' },
+        commission_flat_usd: { type: 'number', description: 'Flat payout USD per order when commission_type is flat' },
+        hold_days: { type: 'number', description: 'Refund hold window in days (default 14)' },
+        payout_method: { type: 'string', enum: ['wise', 'mercury_ach', 'paypal'], description: 'Preferred payout CSV rail' },
+      },
+    },
+  },
+  {
+    name: 'list_partners',
+    description: 'List active and paused partners with cleared/pending balances, net sales, backup codes, open hijack flags, and 1099 status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: { type: 'string', enum: ['all', 'ready', 'flagged', 'paused'], description: 'Optional status filter' },
+      },
+    },
+  },
+  {
+    name: 'flag_check_hijacks',
+    description: 'Check open anti-hijack and refund clawback flags (no-click coupon orders, leak bursts, self-referrals, and refunds) showing total cash protected.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_resolved: { type: 'boolean', description: 'Include previously blocked or dismissed flags' },
+      },
+    },
+  },
+  {
+    name: 'draft_payout_batch',
+    description: 'Draft a refund-adjusted payout batch from all cleared commissions at 0% Brel markup and return Wise, Mercury ACH, or PayPal CSV content.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rail: { type: 'string', enum: ['wise', 'mercury_ach', 'paypal'], description: 'CSV payout rail (default wise)' },
+        period_label: { type: 'string', description: 'Label such as "Dec 2026"' },
+      },
+    },
+  },
 ];
 
 const MCP_RESOURCES = [
@@ -244,7 +306,7 @@ async function executeMcpTool(
   actorLabel = 'AI Agent',
 ) {
   const recordActivity = async (entry: {
-    action: 'create_link' | 'update_link' | 'delete_link';
+    action: 'create_link' | 'update_link' | 'delete_link' | 'create_partner' | 'draft_payout_batch';
     linkId: string;
     slug: string;
     summary: string;
@@ -551,6 +613,114 @@ async function executeMcpTool(
     return toolOk(
       `Share link: ${shortUrl}\nQR scan link: ${qrUrl}\nDestination: ${link.url}\nTotal taps so far: ${link.clicks}`,
       { slug: link.key, shortUrl, qrUrl, destinationUrl: link.url, clicks: link.clicks },
+    );
+  }
+
+  if (name === 'create_partner') {
+    const displayName = typeof args.display_name === 'string' ? args.display_name.trim() : '';
+    if (!displayName) return toolErr('display_name is required.');
+    const commType = args.commission_type === 'flat' ? 'flat' : 'percent';
+    const pct = Number(args.commission_pct);
+    const flatUsd = Number(args.commission_flat_usd);
+    const commissionBps = commType === 'percent' ? Math.round((Number.isFinite(pct) && pct >= 0 ? pct : 15) * 100) : 0;
+    const commissionFlatCents = commType === 'flat' && Number.isFinite(flatUsd) && flatUsd >= 0 ? Math.round(flatUsd * 100) : 0;
+    const res = await doJson<{ partner?: PartnerRecord; slugCreated?: string }>(stub, '/partners', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName,
+        handle: typeof args.handle === 'string' ? args.handle : undefined,
+        email: typeof args.email === 'string' ? args.email : undefined,
+        country: typeof args.country === 'string' ? args.country : 'US',
+        url: typeof args.url === 'string' ? args.url : undefined,
+        slug: typeof args.slug === 'string' ? args.slug : undefined,
+        promoCode: typeof args.promo_code === 'string' ? args.promo_code : undefined,
+        commissionType: commType,
+        commissionBps,
+        commissionFlatCents,
+        holdDays: Number.isFinite(Number(args.hold_days)) ? Number(args.hold_days) : 14,
+        payoutMethod: typeof args.payout_method === 'string' ? args.payout_method : 'wise',
+      }),
+    });
+    if (res.status >= 400 || !res.data.partner) {
+      return toolErr(res.data.message || 'Could not create partner.');
+    }
+    const p = res.data.partner;
+    if (res.data.slugCreated) {
+      await claimSlugInRegistry(env, res.data.slugCreated, workspaceSlug, false);
+    }
+    await registerPartnerPortalToken(env, p.portalToken, workspaceSlug, p.id);
+    await recordActivity({
+      action: 'create_partner',
+      linkId: p.linkId || p.id,
+      slug: p.linkSlug || p.slug,
+      summary: `Onboarded partner ${p.displayName} (${p.handle})`,
+    });
+    const portalUrl = `${origin}/p/${p.portalToken}`;
+    return toolOk(
+      `Created partner ${p.displayName} (${p.handle}).\nShort link: ${origin}/r/${p.linkSlug}\nBackup code: ${p.promoCode || 'None'}\nCreator portal: ${portalUrl}`,
+      { partner: p, portalUrl },
+    );
+  }
+
+  if (name === 'list_partners') {
+    const res = await doJson<PartnersDashboardResponse>(stub, '/partners');
+    if (res.status >= 400) return toolErr('Could not load partners.');
+    const filter = typeof args.filter === 'string' ? args.filter : 'all';
+    const filtered = (res.data.partners ?? []).filter((p) => {
+      if (filter === 'ready') return p.clearedCents > 0;
+      if (filter === 'flagged') return p.openFlagsCount > 0;
+      if (filter === 'paused') return p.status === 'paused';
+      return true;
+    });
+    const lines = filtered.map(
+      (p) =>
+        `• ${p.displayName} (${p.handle}) · code ${p.promoCode || 'none'} · cleared $${(p.clearedCents / 100).toFixed(2)} · pending $${(p.pendingCents / 100).toFixed(2)} · flags ${p.openFlagsCount}`,
+    );
+    return toolOk(
+      filtered.length > 0 ? `Partners (${filtered.length}):\n${lines.join('\n')}` : 'No matching partners found.',
+      { summary: res.data.summary, partners: filtered },
+    );
+  }
+
+  if (name === 'flag_check_hijacks') {
+    const res = await doJson<PartnersDashboardResponse>(stub, '/partners');
+    if (res.status >= 400) return toolErr('Could not load hijack flags.');
+    const includeResolved = args.include_resolved === true;
+    const flags = (res.data.flags ?? []).filter((f) => includeResolved || f.resolution === 'open');
+    const saved = (res.data.summary?.cashProtectedCents ?? 0) / 100;
+    const lines = flags.map(
+      (f) => `• [${f.resolution}] ${f.partnerName} (${f.reason}): $${(f.savedCents / 100).toFixed(2)} · ${f.details}`,
+    );
+    return toolOk(
+      `Cash protected: $${saved.toFixed(2)}. Flags (${flags.length}):\n${lines.join('\n') || 'None open.'}`,
+      { cashProtectedCents: res.data.summary?.cashProtectedCents ?? 0, flags },
+    );
+  }
+
+  if (name === 'draft_payout_batch') {
+    const rail = typeof args.rail === 'string' && ['wise', 'mercury_ach', 'paypal'].includes(args.rail) ? args.rail : 'wise';
+    const res = await doJson<{ batch?: PayoutBatchRecord; csv?: string }>(stub, '/payouts/batches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rail,
+        periodLabel: typeof args.period_label === 'string' ? args.period_label : undefined,
+      }),
+    });
+    if (res.status >= 400 || !res.data.batch) {
+      return toolErr(res.data.message || 'No cleared commissions ready to pay out.');
+    }
+    const b = res.data.batch;
+    await recordActivity({
+      action: 'draft_payout_batch',
+      linkId: b.id,
+      slug: b.id,
+      summary: `Drafted ${rail} payout batch (${b.periodLabel}): $${(b.totalCents / 100).toFixed(2)}`,
+    });
+    return toolOk(
+      `Drafted ${rail} batch "${b.periodLabel}" for ${b.partnerCount} partner(s): $${(b.totalCents / 100).toFixed(2)} (0% Brel markup).\n\n${res.data.csv ?? ''}`,
+      { batch: b, csv: res.data.csv ?? '' },
     );
   }
 

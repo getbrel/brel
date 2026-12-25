@@ -2,6 +2,9 @@ import type {
   AbTestStatsResponse,
   AbVariant,
   ActiveSessionSummary,
+  AdConversionLogRecord,
+  AdFeedbackConfig,
+  AdSpendEntryRecord,
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
@@ -13,9 +16,20 @@ import type {
   DigestPreview,
   DigestSettingsResponse,
   FolderRecord,
+  HijackFlagRecord,
+  HijackReason,
+  HijackResolution,
   MfaStatusResponse,
   OAuthProvidersInfo,
+  PartnerCommissionRecord,
+  PartnerCommissionStatus,
+  PartnerCommissionType,
+  PartnerPayoutRail,
+  PartnerRecord,
+  PartnersDashboardResponse,
   PasskeySummary,
+  PayoutBatchRecord,
+  PublicCreatorPortalPayload,
   PublicReportConfig,
   PublicSponsorReportPayload,
   QrStyleConfig,
@@ -27,6 +41,8 @@ import type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
+  SurveyConfig,
+  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 } from '../worker/types.js';
@@ -35,6 +51,9 @@ export type {
   AbTestStatsResponse,
   AbVariant,
   ActiveSessionSummary,
+  AdConversionLogRecord,
+  AdFeedbackConfig,
+  AdSpendEntryRecord,
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
@@ -46,9 +65,20 @@ export type {
   DigestPreview,
   DigestSettingsResponse,
   FolderRecord,
+  HijackFlagRecord,
+  HijackReason,
+  HijackResolution,
   MfaStatusResponse,
   OAuthProvidersInfo,
+  PartnerCommissionRecord,
+  PartnerCommissionStatus,
+  PartnerCommissionType,
+  PartnerPayoutRail,
+  PartnerRecord,
+  PartnersDashboardResponse,
   PasskeySummary,
+  PayoutBatchRecord,
+  PublicCreatorPortalPayload,
   PublicReportConfig,
   PublicSponsorReportPayload,
   QrStyleConfig,
@@ -60,6 +90,8 @@ export type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
+  SurveyConfig,
+  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 };
@@ -917,4 +949,174 @@ export async function verifySiteScript(url: string): Promise<VerifyScriptResult>
     method: 'POST',
     body: JSON.stringify({ url }),
   });
+}
+
+// ─── Brel v2 Step 1: Partners, Anti-Hijack, Creator Portal & Payouts ─────────
+export async function fetchPartnersDashboard(): Promise<PartnersDashboardResponse> {
+  return requestJson<PartnersDashboardResponse>('/api/partners');
+}
+
+export async function createPartner(payload: {
+  displayName: string;
+  handle?: string;
+  email?: string;
+  country?: string;
+  url?: string;
+  slug?: string;
+  promoCode?: string;
+  commissionType: PartnerCommissionType;
+  commissionBps: number;
+  commissionFlatCents: number;
+  holdDays: number;
+  payoutMethod: PartnerPayoutRail;
+  payoutRecipient?: string;
+  provisionStoreCode?: boolean;
+}): Promise<{
+  ok: boolean;
+  partner: PartnerRecord;
+  storeCodeResult?: { created: boolean; code: string; warning?: string } | null;
+}> {
+  return requestJson('/api/partners', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updatePartner(
+  partnerId: string,
+  payload: Partial<{
+    displayName: string;
+    handle: string;
+    email: string;
+    country: string;
+    status: 'active' | 'paused';
+    commissionType: PartnerCommissionType;
+    commissionBps: number;
+    commissionFlatCents: number;
+    holdDays: number;
+    promoCode: string;
+    payoutMethod: PartnerPayoutRail;
+    payoutRecipient: string;
+  }>,
+): Promise<{ ok: boolean; partner: PartnerRecord }> {
+  return requestJson(`/api/partners/${encodeURIComponent(partnerId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deletePartner(partnerId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/partners/${encodeURIComponent(partnerId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function resolveHijackFlag(
+  flagId: string,
+  resolution: 'blocked' | 'dismissed',
+): Promise<{ ok: boolean; id: string; resolution: string }> {
+  return requestJson(`/api/partners/flags/${encodeURIComponent(flagId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ resolution }),
+  });
+}
+
+export async function createPayoutBatch(payload: {
+  rail: PartnerPayoutRail;
+  periodLabel: string;
+  notes?: string;
+}): Promise<{
+  ok: boolean;
+  batch: PayoutBatchRecord;
+  csv: string;
+}> {
+  return requestJson('/api/payouts/batches', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function markPayoutBatchPaid(batchId: string): Promise<{ ok: boolean; status: string }> {
+  return requestJson(`/api/payouts/batches/${encodeURIComponent(batchId)}/mark-paid`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchPublicCreatorPortal(token: string): Promise<PublicCreatorPortalPayload> {
+  return requestJson<PublicCreatorPortalPayload>(`/api/public/partner/${encodeURIComponent(token)}`);
+}
+
+// ─── Brel v2 Step 2: Ad Sync, Blended ROAS & Post-Purchase Survey ────────────
+export async function fetchAdFeedbackConfig(): Promise<AdFeedbackConfig> {
+  const data = await requestJson<{ ok: boolean; config: AdFeedbackConfig }>('/api/integrations/ad-feedback');
+  return data.config;
+}
+
+export async function saveAdFeedbackConfig(payload: Record<string, unknown>): Promise<AdFeedbackConfig> {
+  const data = await requestJson<{ ok: boolean; config: AdFeedbackConfig }>('/api/integrations/ad-feedback', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return data.config;
+}
+
+export async function testAdFeedback(platform: 'meta' | 'google', testEventCode?: string): Promise<{
+  ok: boolean;
+  result: { status: string; httpStatus: number; errorMessage: string };
+}> {
+  return requestJson('/api/integrations/ad-feedback/test', {
+    method: 'POST',
+    body: JSON.stringify({ platform, testEventCode }),
+  });
+}
+
+export async function fetchAdSpend(): Promise<AdSpendEntryRecord[]> {
+  const data = await requestJson<{ ok: boolean; entries: AdSpendEntryRecord[] }>('/api/ad-spend');
+  return data.entries ?? [];
+}
+
+export async function createAdSpend(payload: {
+  spendDate: string;
+  platform: 'meta' | 'google' | 'tiktok' | 'other';
+  campaignName: string;
+  spendCents: number;
+  notes?: string;
+}): Promise<AdSpendEntryRecord> {
+  const data = await requestJson<{ ok: boolean; entry: AdSpendEntryRecord }>('/api/ad-spend', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.entry;
+}
+
+export async function importAdSpendCsv(csv: string): Promise<{ ok: boolean; imported: number; skipped: number }> {
+  return requestJson('/api/ad-spend/import-csv', {
+    method: 'POST',
+    body: JSON.stringify({ csv }),
+  });
+}
+
+export async function deleteAdSpend(id: string): Promise<void> {
+  await requestJson(`/api/ad-spend/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchSurveyConfig(): Promise<SurveyConfig> {
+  const data = await requestJson<{ ok: boolean; config: SurveyConfig }>('/api/survey/config');
+  return data.config;
+}
+
+export async function saveSurveyConfig(payload: {
+  enabled: boolean;
+  question: string;
+  choices: string[];
+}): Promise<SurveyConfig> {
+  const data = await requestJson<{ ok: boolean; config: SurveyConfig }>('/api/survey/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return data.config;
+}
+
+export async function fetchSurveySummary(): Promise<SurveySummaryResponse> {
+  return requestJson<SurveySummaryResponse>('/api/survey/summary');
 }

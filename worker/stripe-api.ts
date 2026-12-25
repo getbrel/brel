@@ -282,3 +282,41 @@ export async function createStripeBillingPortal(
   }
   return { url: res.url };
 }
+
+export async function createStripePromoCode(
+  baseUrl: string,
+  apiKey: string,
+  params: { code: string; percentOff: number; name: string },
+): Promise<{ created: boolean; code: string; warning?: string }> {
+  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!cleanCode) return { created: false, code: '', warning: 'Invalid promo code.' };
+  try {
+    const pct = Math.max(1, Math.min(100, Number(params.percentOff) || 10));
+    const coupon = await stripeRequest<{ id?: string }>(baseUrl, apiKey, 'POST', '/v1/coupons', {
+      percent_off: String(pct),
+      duration: 'once',
+      name: params.name.slice(0, 40) || `Brel ${cleanCode}`,
+    });
+    if (!coupon.id) {
+      return { created: false, code: cleanCode, warning: 'Could not create Stripe coupon.' };
+    }
+    const promo = await stripeRequest<{ id?: string }>(baseUrl, apiKey, 'POST', '/v1/promotion_codes', {
+      coupon: coupon.id,
+      code: cleanCode,
+    });
+    if (promo.id) return { created: true, code: cleanCode };
+    return { created: false, code: cleanCode, warning: 'Create this promo code in Stripe Dashboard.' };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      created: false,
+      code: cleanCode,
+      warning:
+        status === 403
+          ? 'Your Stripe key is read-only. Create this promo code manually in Stripe Dashboard.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not create Stripe promo code.',
+    };
+  }
+}

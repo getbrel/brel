@@ -675,7 +675,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(discRes.status).toBe(200);
     const discJson = (await discRes.json()) as { ok: boolean; tools: unknown[] };
     expect(discJson.ok).toBe(true);
-    expect(discJson.tools.length).toBe(8);
+    expect(discJson.tools.length).toBe(12);
 
     // Register & verify MFA for creator@gmail.com and mint an agent key
     const sessionCookie = await loginDevSession(env, 'creator@gmail.com');
@@ -724,7 +724,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect((init.json.result as { serverInfo: { name: string } }).serverInfo.name).toBe('Brel');
 
     const tools = await mcpRpc('tools/list', {}, 2);
-    expect((tools.json.result as { tools: unknown[] }).tools.length).toBe(8);
+    expect((tools.json.result as { tools: unknown[] }).tools.length).toBe(12);
 
     const created = await mcpRpc(
       'tools/call',
@@ -4001,5 +4001,321 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(metaSales).toHaveLength(2);
     expect(metaSales.every((s) => s.adPlatform === 'meta')).toBe(true);
     expect(metaSales.some((s) => s.buyerOrderNumber === 2)).toBe(true);
+  });
+
+  it('runs Brel v2 Step 1 partners, anti-hijack rules, refund clawback, portal, payouts, 1099 CSV, and MCP tools', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const cookie = await loginDevSession(env, 'partners-owner@gmail.com');
+
+    // 1. Create partner (0-day hold for immediate cleared test)
+    const createRes = await app.request(
+      '/api/partners',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          displayName: 'Maya Lin',
+          handle: '@maya',
+          email: 'maya@creator.example',
+          country: 'US',
+          url: 'https://shop.example/serum',
+          slug: 'maya-v2',
+          promoCode: 'MAYA15',
+          commissionType: 'percent',
+          commissionBps: 1500,
+          holdDays: 0,
+          payoutMethod: 'wise',
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      partner: { id: string; portalToken: string; linkSlug: string; promoCode: string };
+    };
+    expect(created.partner.linkSlug).toBe('maya-v2');
+    expect(created.partner.promoCode).toBe('MAYA15');
+
+    // 2. Public creator portal works unauthenticated and exposes zero shopper PII
+    const portalRes = await app.request(`/api/public/partner/${created.partner.portalToken}`, {}, env);
+    expect(portalRes.status).toBe(200);
+    const portalText = await portalRes.text();
+    expect(portalText).not.toContain('shopper@');
+    expect(portalText).toContain('Maya Lin');
+
+    // 3. Configure Shopify secret + record click-matched order ($100 -> $15 cleared) & coupon-only order (flagged)
+    const shopCfgRes = await app.request('/api/integrations/shopify', { headers: { Cookie: cookie } }, env);
+    const shopCfg = ((await shopCfgRes.json()) as { config: { pixelToken: string; webhookToken: string } }).config;
+    const whSecret = 'shp_wh_sec_test_partners_2026';
+    await app.request(
+      '/api/integrations/shopify',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ webhookSecret: whSecret }),
+      },
+      env,
+    );
+    const signShopify = async (raw: string) => {
+      const key = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(whSecret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+      );
+      const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)));
+      return btoa(String.fromCharCode(...mac));
+    };
+
+    const tap = await app.request('/r/maya-v2', {}, env);
+    expect(tap.status).toBe(302);
+    const clickId = tap.headers.get('X-Click-Id')!;
+
+    // Click-attributed order ($100 net)
+    const order1Raw = JSON.stringify({
+      id: 90101,
+      subtotal_price: '100.00',
+      total_tax: '0.00',
+      total_price: '100.00',
+      currency: 'USD',
+      custom_attributes: [{ name: '_brel_id', value: clickId }],
+      customer: { id: 77701 },
+    });
+    const o1Res = await app.request(
+      `/webhooks/shopify/${shopCfg.webhookToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Hmac-Sha256': await signShopify(order1Raw),
+        },
+        body: order1Raw,
+      },
+      env,
+    );
+    expect(o1Res.status).toBe(200);
+
+    // No-click coupon order ($80 net -> $12 held_fraud + hijack flag)
+    const order2Raw = JSON.stringify({
+      id: 90102,
+      subtotal_price: '80.00',
+      total_tax: '0.00',
+      total_price: '80.00',
+      currency: 'USD',
+      discount_codes: [{ code: 'MAYA15' }],
+      customer: { id: 77702 },
+    });
+    const o2Res = await app.request(
+      `/webhooks/shopify/${shopCfg.webhookToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Hmac-Sha256': await signShopify(order2Raw),
+        },
+        body: order2Raw,
+      },
+      env,
+    );
+    expect(o2Res.status).toBe(200);
+
+    let dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as {
+      partners: Array<{ id: string; clearedCents: number; heldFraudCents: number; openFlagsCount: number; paidYtdCents: number }>;
+      flags: Array<{ id: string; reason: string; resolution: string; savedCents: number }>;
+      summary: { cashProtectedCents: number; openFlagsCount: number };
+    };
+    const maya = dash.partners.find((p) => p.id === created.partner.id)!;
+    expect(maya.clearedCents).toBe(1500);
+    expect(maya.heldFraudCents).toBe(1200);
+    expect(maya.openFlagsCount).toBe(1);
+    expect(dash.flags[0]!.reason).toBe('coupon_no_click');
+
+    // Dismiss the flag -> releases $12 commission (total cleared = $27)
+    const flagId = dash.flags[0]!.id;
+    const relRes = await app.request(
+      `/api/partners/flags/${flagId}/resolve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ resolution: 'dismissed' }),
+      },
+      env,
+    );
+    expect(relRes.status).toBe(200);
+
+    // Full Shopify refund on order 90101 -> claws back $15 automatically
+    const refRaw = JSON.stringify({
+      id: 99001,
+      order_id: 90101,
+      transactions: [{ amount: '100.00', kind: 'refund' }],
+    });
+    const refRes = await app.request(
+      `/webhooks/shopify/${shopCfg.webhookToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'refunds/create',
+          'X-Shopify-Hmac-Sha256': await signShopify(refRaw),
+        },
+        body: refRaw,
+      },
+      env,
+    );
+    expect(refRes.status).toBe(200);
+
+    dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as typeof dash;
+    expect(dash.partners.find((p) => p.id === created.partner.id)!.clearedCents).toBe(1200);
+    expect(dash.flags.some((f) => f.reason === 'refund_clawback' && f.savedCents === 1500)).toBe(true);
+
+    // Draft payout batch & mark paid + verify 1099 CSV download
+    const batchRes = await app.request(
+      '/api/payouts/batches',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ rail: 'wise', periodLabel: 'Dec 2026' }),
+      },
+      env,
+    );
+    expect(batchRes.status).toBe(201);
+    const batchData = (await batchRes.json()) as { batch: { id: string; totalCents: number }; csv: string };
+    expect(batchData.batch.totalCents).toBe(1200);
+    expect(batchData.csv).toContain('12.00');
+
+    const paidRes = await app.request(
+      `/api/payouts/batches/${batchData.batch.id}/mark-paid`,
+      { method: 'POST', headers: { Cookie: cookie } },
+      env,
+    );
+    expect(paidRes.status).toBe(200);
+
+    const taxCsvRes = await app.request('/api/payouts/1099-summary.csv?year=2026', { headers: { Cookie: cookie } }, env);
+    expect(taxCsvRes.status).toBe(200);
+    const taxCsv = await taxCsvRes.text();
+    expect(taxCsv).toContain('Maya Lin');
+    expect(taxCsv).toContain('12.00');
+
+    // MCP partner tools work with agent bearer token
+    const keyRes = await app.request(
+      '/api/agent-keys',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ name: 'Claude Partner Test' }),
+      },
+      env,
+    );
+    const { token: agentToken } = (await keyRes.json()) as { token: string };
+    const mcpCall = async (name: string, args: Record<string, unknown>) =>
+      app.request(
+        '/mcp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+        },
+        env,
+      );
+
+    const mcpCreate = await mcpCall('create_partner', {
+      display_name: 'Devon MCP',
+      handle: '@devonmcp',
+      promo_code: 'DEVON10',
+      commission_type: 'percent',
+      commission_pct: 10,
+      url: 'https://shop.example/bundle',
+    });
+    expect(mcpCreate.status).toBe(200);
+    expect(await mcpCreate.text()).toContain('DEVON10');
+
+    const mcpList = await mcpCall('list_partners', {});
+    expect(await mcpList.text()).toContain('Devon MCP');
+
+    const mcpFlags = await mcpCall('flag_check_hijacks', { include_resolved: true });
+    expect(await mcpFlags.text()).toContain('refund_clawback');
+    void shopCfg.pixelToken;
+  });
+
+  it('runs Brel v2 Step 2 encrypted ad-sync settings, ad-spend CSV import, and public survey capture', async () => {
+    const env = createMemoryWorkspaceEnv();
+    const cookie = await loginDevSession(env, 'adsync-owner@gmail.com');
+
+    // Save encrypted Meta/Google credentials -> GET never returns raw tokens
+    const putRes = await app.request(
+      '/api/integrations/ad-feedback',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          metaEnabled: true,
+          metaPixelId: '123456789012345',
+          metaAccessToken: 'EAAG_super_secret_meta_token_value',
+          googleEnabled: true,
+          googleCustomerId: '123-456-7890',
+          googleConversionActionId: '987654321',
+          googleDeveloperToken: 'gdev_secret_token_9999',
+          googleAccessToken: 'gacc_secret_token_8888',
+        }),
+      },
+      env,
+    );
+    expect(putRes.status).toBe(200);
+    const getText = await (await app.request('/api/integrations/ad-feedback', { headers: { Cookie: cookie } }, env)).text();
+    expect(getText).not.toContain('EAAG_super_secret_meta_token_value');
+    expect(getText).not.toContain('gdev_secret_token_9999');
+    expect(getText).toContain('"metaAccessTokenConfigured":true');
+
+    // Log ad spend manually and via CSV import
+    const spdRes = await app.request(
+      '/api/ad-spend',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          spendDate: '2026-12-20',
+          platform: 'meta',
+          campaignName: 'spring_retarget',
+          spendCents: 15000,
+        }),
+      },
+      env,
+    );
+    expect(spdRes.status).toBe(201);
+
+    const csvRes = await app.request(
+      '/api/ad-spend/import-csv',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          csv: 'date,platform,campaign,spend\n2026-12-21,google,serum_high_intent,95.50\n',
+        }),
+      },
+      env,
+    );
+    expect(((await csvRes.json()) as { imported: number }).imported).toBe(1);
+
+    // Public post-purchase survey endpoint captures answers without login
+    const srvCfgRes = await app.request('/api/survey/config', { headers: { Cookie: cookie } }, env);
+    const srvCfg = ((await srvCfgRes.json()) as { config: { sitePixelToken: string } }).config;
+    const submitRes = await app.request(
+      `/api/pixel/survey/${srvCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: 'ChatGPT / AI', landingPath: '/serum' }),
+      },
+      env,
+    );
+    expect(submitRes.status).toBe(201);
+
+    const sumRes = await app.request('/api/survey/summary', { headers: { Cookie: cookie } }, env);
+    const sumJson = (await sumRes.json()) as { totalResponses: number; breakdown: Array<{ answer: string; count: number }> };
+    expect(sumJson.totalResponses).toBe(1);
+    expect(sumJson.breakdown[0]).toMatchObject({ answer: 'ChatGPT / AI', count: 1 });
   });
 });

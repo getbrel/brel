@@ -5,11 +5,14 @@ import {
   createSavedView,
   deleteSavedView,
   updateLink,
+  type AdSpendEntryRecord,
   type AnalyticsEventRecord,
   type AnalyticsSaleRecord,
   type FolderRecord,
+  type PartnersDashboardResponse,
   type SavedViewRecord,
   type ShortLinkRecord,
+  type SurveySummaryResponse,
   type TagRecord,
 } from '../api.js';
 import {
@@ -84,6 +87,10 @@ interface AnalyticsViewProps {
   onConsumedInspectSlug?: () => void;
   onOpenDigestSettings?: () => void;
   onOpenCampaigns?: (tab: 'direct' | 'links' | 'library') => void;
+  onOpenFlaggedPartners?: () => void;
+  partnersDashboard?: PartnersDashboardResponse | null;
+  adSpend?: AdSpendEntryRecord[];
+  surveySummary?: SurveySummaryResponse | null;
   hasActiveDomain?: boolean;
   loading: boolean;
   showWalkthroughBanner?: boolean;
@@ -172,6 +179,10 @@ export function AnalyticsView({
   onConsumedInspectSlug,
   onOpenDigestSettings,
   onOpenCampaigns,
+  onOpenFlaggedPartners,
+  partnersDashboard = null,
+  adSpend = [],
+  surveySummary = null,
   hasActiveDomain = false,
   loading,
   showWalkthroughBanner,
@@ -785,6 +796,35 @@ export function AnalyticsView({
             );
           })()}
 
+          {/* Brel v2 Step 1: Cash Protected banner */}
+          {partnersDashboard && (partnersDashboard.summary.cashProtectedCents > 0 || partnersDashboard.summary.openFlagsCount > 0) && (
+            <div className="v2-protected-banner" id="cash-protected-banner">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow" style={{ color: '#0f5132', marginBottom: 2 }}>
+                  Cash Protected · Anti-Hijack Guard
+                </div>
+                <strong style={{ fontSize: 15, display: 'block', color: '#171614' }}>
+                  {formatCurrency(partnersDashboard.summary.cashProtectedCents)} kept out of bogus or refunded payouts
+                </strong>
+                <span style={{ fontSize: 12.5, color: '#0f5132' }}>
+                  {partnersDashboard.summary.openFlagsCount > 0
+                    ? `${partnersDashboard.summary.openFlagsCount} coupon or self-referral flag(s) waiting for review.`
+                    : 'Refund clawbacks and hijack checks are active.'}
+                </span>
+              </div>
+              {onOpenFlaggedPartners && (
+                <button
+                  id="review-hijacks-btn"
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={onOpenFlaggedPartners}
+                >
+                  Review flags
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Level 0: KPI strip with prior-period deltas */}
           <section className="kpi-strip" id="analytics-kpis" aria-label="Key numbers">
             {kpis.map((k) => (
@@ -859,6 +899,30 @@ export function AnalyticsView({
               )}
             </div>
 
+            {adSpend.length > 0 && (() => {
+              const totalSpend = adSpend.reduce((acc, s) => acc + s.spendCents, 0);
+              const totalNet = periodTotals.netCents;
+              const blended = totalSpend > 0 ? totalNet / totalSpend : null;
+              return (
+                <div className="v2-blended-strip" id="blended-roas-strip">
+                  <div>
+                    <span className="kpi-label">Total Ad Spend</span>
+                    <strong className="mono">{formatCurrency(totalSpend)}</strong>
+                  </div>
+                  <div>
+                    <span className="kpi-label">Net Sales</span>
+                    <strong className="mono">{formatCurrency(totalNet)}</strong>
+                  </div>
+                  <div>
+                    <span className="kpi-label">Blended ROAS</span>
+                    <strong className="mono" style={{ color: 'var(--emerald-ink)' }}>
+                      {blended !== null ? `${blended.toFixed(2)}x` : 'N/A'}
+                    </strong>
+                  </div>
+                </div>
+              );
+            })()}
+
             <table className="v2-ledger-table">
               <thead>
                 <tr>
@@ -927,6 +991,35 @@ export function AnalyticsView({
               ))}
             </div>
           </section>
+
+          {/* Brel v2 Step 2: Post-Purchase Survey ("How did you hear about us?") */}
+          {surveySummary && surveySummary.totalResponses > 0 && (
+            <section className="surface-card v2-table-card" id="post-purchase-survey-card" style={{ marginBottom: 16 }}>
+              <div className="v2-channels-head">
+                <div>
+                  <strong style={{ fontSize: 15, display: 'block' }}>How Buyers Found You</strong>
+                  <span className="v2-subline">
+                    Post-purchase survey · {surveySummary.totalResponses} responses
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gap: 10 }}>
+                {surveySummary.breakdown.slice(0, 6).map((row) => (
+                  <div key={row.answer} className="v2-survey-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                      <strong>{row.answer}</strong>
+                      <span className="mono" style={{ color: 'var(--ink-secondary)' }}>
+                        {row.count} ({row.pct}%)
+                      </span>
+                    </div>
+                    <div className="v2-survey-bar-track">
+                      <div className="v2-survey-bar-fill" style={{ width: `${Math.max(3, row.pct)}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Trend chart with prior-period comparison overlay + mobile touch scrub */}
           <TrendChart

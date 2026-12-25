@@ -337,3 +337,60 @@ export async function unregisterReportToken(
     ),
   );
 }
+
+export async function registerPartnerPortalToken(
+  env: BrelEnv,
+  token: string,
+  workspaceSlug: string,
+  partnerId: string,
+): Promise<void> {
+  const stub = getRegistryStub(env);
+  if (!stub || !token.trim()) return;
+  await stub.fetch(
+    new Request(`https://registry.internal/registry/partner-portal/${encodeURIComponent(token.trim())}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceSlug: sanitizeWorkspaceSlug(workspaceSlug),
+        partnerId,
+      }),
+      redirect: 'manual',
+    }),
+  );
+}
+
+export async function lookupPartnerPortalToken(
+  env: BrelEnv,
+  token: string,
+): Promise<{ workspaceSlug: string; partnerId: string } | null> {
+  const stub = getRegistryStub(env);
+  if (!stub || !token.trim()) return null;
+  const res = await stub.fetch(
+    new Request(`https://registry.internal/registry/partner-portal/${encodeURIComponent(token.trim())}`, {
+      redirect: 'manual',
+    }),
+  );
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => ({}))) as { workspaceSlug?: string; partnerId?: string };
+  if (typeof data.workspaceSlug === 'string' && data.workspaceSlug) {
+    return { workspaceSlug: data.workspaceSlug, partnerId: String(data.partnerId ?? '') };
+  }
+  return null;
+}
+
+export async function unregisterPartnerPortalToken(
+  env: BrelEnv,
+  token: string,
+  workspaceSlug: string,
+): Promise<void> {
+  const stub = getRegistryStub(env);
+  if (!stub || !token.trim()) return;
+  await stub.fetch(
+    new Request(
+      `https://registry.internal/registry/partner-portal/${encodeURIComponent(token.trim())}?workspaceSlug=${encodeURIComponent(
+        sanitizeWorkspaceSlug(workspaceSlug),
+      )}`,
+      { method: 'DELETE', redirect: 'manual' },
+    ),
+  );
+}

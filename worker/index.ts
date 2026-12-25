@@ -16,6 +16,11 @@ type AuthenticatorTransport = 'ble' | 'hybrid' | 'internal' | 'nfc' | 'usb';
 import { Hono } from 'hono';
 import { buildAnalyticsScript } from './analytics-script.js';
 import {
+  buildGoogleClickConversionPayload,
+  buildMetaPurchasePayload,
+  dispatchAdFeedbackEvent,
+} from './ad-feedback.js';
+import {
   base64UrlToBytes,
   buildOtpAuthUri,
   bytesToBase64Url,
@@ -46,19 +51,23 @@ import {
   clearWorkspaceSlugsInRegistry,
   isReservedPlatformHost,
   lookupDomainWorkspace,
+  lookupPartnerPortalToken,
   lookupReportToken,
   lookupSlugWorkspace,
   lookupWebhookWorkspace,
   normalizeHostname,
+  registerPartnerPortalToken,
   registerReportToken,
   registerWebhookToken,
   releaseDomainInRegistry,
   releaseSlugInRegistry,
+  unregisterPartnerPortalToken,
   unregisterWebhookToken,
   verifyWorkspaceAgentToken,
 } from './registry.js';
 import {
   buildShopifyOAuthAuthorizeUrl,
+  createShopifyDiscountCode,
   exchangeShopifyAccessToken,
   fetchRecentShopifyOrders,
   fetchShopifyShopInfo,
@@ -77,6 +86,7 @@ import { buildShopifyCustomPixelScript } from './shopify.js';
 import {
   createStripeBillingCheckout,
   createStripeBillingPortal,
+  createStripePromoCode,
   createStripeWebhookEndpoint,
   isStripeSandboxMode,
   listStripeCheckoutSessions,
@@ -673,7 +683,13 @@ app.use('*', async (c, next) => {
 
   // Plane 3: Customer Brand Domains (go.yourbrand.com / brand.co via cname.brel.cc)
   if (!isLocalDevHost(host) && host !== appHost && host !== `www.${appHost}`) {
-    if (isStaticAsset || path === '/s/analytics.js' || path === '/track.js' || path.startsWith('/api/public/report/')) {
+    if (
+      isStaticAsset ||
+      path === '/s/analytics.js' ||
+      path === '/track.js' ||
+      path.startsWith('/api/public/report/') ||
+      path.startsWith('/api/public/partner/')
+    ) {
       return next();
     }
     const ws = await lookupDomainWorkspace(c.env, host);
@@ -702,6 +718,9 @@ app.use('*', async (c, next) => {
           return rootRes;
         }
         return next();
+      }
+      if (path.startsWith('/p/')) {
+        return serveSpaIndex(c.env, c.req.raw);
       }
       if (path.startsWith('/stats/') || path.startsWith('/s/')) {
         const prefix = path.startsWith('/stats/') ? '/stats/' : '/s/';
@@ -769,7 +788,10 @@ app.use('/api/*', async (c, next) => {
   // CSRF Origin / Fetch-Metadata guard on browser-authenticated state-changing requests
   const method = c.req.method.toUpperCase();
   const isStateChange = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-  const isPixelEndpoint = path.startsWith('/api/pixel/shopify/') || path.startsWith('/api/pixel/site/');
+  const isPixelEndpoint =
+    path.startsWith('/api/pixel/shopify/') ||
+    path.startsWith('/api/pixel/site/') ||
+    path.startsWith('/api/pixel/survey/');
   const hasBearer = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
 
   if (isStateChange && !isPixelEndpoint && !hasBearer) {
@@ -2334,8 +2356,18 @@ app.post('/api/seed', async (c) => {
   const host = c.req.header('X-Forwarded-Host') || c.req.header('Host') || new URL(c.req.url).host;
   const res = await forwardToWorkspace(c.env, ws, `/seed?domain=${encodeURIComponent(host)}`, { method: 'POST' });
   if (res.ok) {
+    const seedData = (await res.clone().json().catch(() => ({}))) as {
+      portalTokens?: Array<{ partnerId: string; token: string }>;
+    };
     const links = await fetchWorkspaceLinks(c.env, ws);
     await bulkRegisterSlugs(c.env, ws, links.map((l) => l.key), false);
+    if (Array.isArray(seedData.portalTokens)) {
+      await Promise.all(
+        seedData.portalTokens.map((pt) =>
+          registerPartnerPortalToken(c.env, pt.token, ws, pt.partnerId),
+        ),
+      );
+    }
   }
   return res;
 });
@@ -3008,6 +3040,17 @@ app.post('/webhooks/stripe/:token', async (c) => {
     headers,
     body: rawBytes,
   });
+  if (res.ok) {
+    const data = (await res.clone().json().catch(() => ({}))) as { saleRecordId?: string };
+    if (data.saleRecordId) {
+      const task = dispatchAdFeedbackForSale(c.env, ws, data.saleRecordId);
+      try {
+        c.executionCtx.waitUntil(task);
+      } catch {
+        void task.catch(() => {});
+      }
+    }
+  }
   applySecurityHeaders(res.headers);
   res.headers.set('Cache-Control', 'no-store');
   return res;
@@ -3581,6 +3624,17 @@ app.post('/webhooks/shopify/:token', async (c) => {
     headers,
     body: rawBytes,
   });
+  if (res.ok) {
+    const data = (await res.clone().json().catch(() => ({}))) as { saleRecordId?: string };
+    if (data.saleRecordId) {
+      const task = dispatchAdFeedbackForSale(c.env, ws, data.saleRecordId);
+      try {
+        c.executionCtx.waitUntil(task);
+      } catch {
+        void task.catch(() => {});
+      }
+    }
+  }
   applySecurityHeaders(res.headers);
   res.headers.set('Cache-Control', 'no-store');
   return res;
@@ -3904,6 +3958,443 @@ app.get('/help/shopify/', () => serveLegalPage(renderShopifyHelpHtml()));
 // Registered after /s/analytics.js so the script never collides with /s/:token reports
 app.get('/s/:token', async (c) => serveSpaIndex(c.env, c.req.raw));
 app.get('/stats/:token', async (c) => serveSpaIndex(c.env, c.req.raw));
+app.get('/p/:token', async (c) => serveSpaIndex(c.env, c.req.raw));
+
+// ─── BREL V2 STEP 1: PARTNERS, HIJACK FLAGS, PAYOUT BATCHES & CREATOR PORTAL ─
+app.get('/api/partners', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/partners', undefined, c.req.raw);
+});
+
+app.post('/api/partners', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const doRes = await forwardToWorkspace(c.env, ws, '/partners', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...body,
+      domain: body.domain || readDisplayShortHost(c.env),
+    }),
+  });
+  if (!doRes.ok) return doRes;
+
+  const data = (await doRes.json().catch(() => ({}))) as {
+    ok?: boolean;
+    partner?: { id: string; portalToken: string; promoCode: string; commissionType: string; commissionBps: number; displayName: string };
+    slugCreated?: string;
+  };
+  if (data.slugCreated) {
+    await claimSlugInRegistry(c.env, data.slugCreated, ws, false);
+  }
+  if (data.partner?.portalToken) {
+    await registerPartnerPortalToken(c.env, data.partner.portalToken, ws, data.partner.id);
+  }
+
+  let storeCodeResult: { created: boolean; code: string; warning?: string } | null = null;
+  if (body.provisionStoreCode === true && data.partner?.promoCode) {
+    const percentOff = data.partner.commissionType === 'percent' ? Math.max(1, Math.round(data.partner.commissionBps / 100)) : 10;
+    const shopifyRes = await forwardToWorkspace(c.env, ws, '/integrations/shopify/secrets', { method: 'GET' });
+    const shopifyData = (await shopifyRes.json().catch(() => ({}))) as {
+      config?: { shopDomain?: string; accessTokenConfigured?: boolean };
+      accessToken?: string;
+    };
+    if (shopifyData.config?.shopDomain && shopifyData.accessToken) {
+      const apiBase = resolveShopifyApiBase(c.env, shopifyData.config.shopDomain);
+      storeCodeResult = await createShopifyDiscountCode(apiBase, shopifyData.accessToken, {
+        code: data.partner.promoCode,
+        percentOff,
+        title: `Brel Partner ${data.partner.displayName}`,
+      });
+    } else {
+      const stripeRes = await forwardToWorkspace(c.env, ws, '/integrations/stripe/secrets', { method: 'GET' });
+      const stripeData = (await stripeRes.json().catch(() => ({}))) as { apiKey?: string };
+      if (stripeData.apiKey) {
+        storeCodeResult = await createStripePromoCode(resolveStripeApiBase(c.env), stripeData.apiKey, {
+          code: data.partner.promoCode,
+          percentOff,
+          name: `Brel ${data.partner.displayName}`,
+        });
+      }
+    }
+  }
+
+  return c.json({ ...data, storeCodeResult }, 201);
+});
+
+app.patch('/api/partners/:id', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(
+    c.env,
+    ws,
+    `/partners/${encodeURIComponent(c.req.param('id'))}`,
+    undefined,
+    c.req.raw,
+  );
+});
+
+app.delete('/api/partners/:id', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const doRes = await forwardToWorkspace(
+    c.env,
+    ws,
+    `/partners/${encodeURIComponent(c.req.param('id'))}`,
+    { method: 'DELETE' },
+  );
+  if (doRes.ok) {
+    const data = (await doRes.clone().json().catch(() => ({}))) as { portalToken?: string };
+    if (data.portalToken) {
+      await unregisterPartnerPortalToken(c.env, data.portalToken, ws);
+    }
+  }
+  return doRes;
+});
+
+app.post('/api/partners/flags/:id/resolve', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(
+    c.env,
+    ws,
+    `/partners/flags/${encodeURIComponent(c.req.param('id'))}/resolve`,
+    undefined,
+    c.req.raw,
+  );
+});
+
+app.post('/api/payouts/batches', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/payouts/batches', undefined, c.req.raw);
+});
+
+app.get('/api/payouts/batches/:id/csv', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const rail = c.req.query('rail') || '';
+  const qs = rail ? `?rail=${encodeURIComponent(rail)}` : '';
+  return forwardToWorkspace(
+    c.env,
+    ws,
+    `/payouts/batches/${encodeURIComponent(c.req.param('id'))}/csv${qs}`,
+    { method: 'GET' },
+  );
+});
+
+app.post('/api/payouts/batches/:id/mark-paid', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(
+    c.env,
+    ws,
+    `/payouts/batches/${encodeURIComponent(c.req.param('id'))}/mark-paid`,
+    { method: 'POST' },
+  );
+});
+
+app.get('/api/payouts/1099-summary.csv', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const year = c.req.query('year') || '';
+  const qs = year ? `?year=${encodeURIComponent(year)}` : '';
+  return forwardToWorkspace(c.env, ws, `/payouts/1099-summary.csv${qs}`, { method: 'GET' });
+});
+
+app.get('/api/public/partner/:token', async (c) => {
+  const token = c.req.param('token').trim();
+  if (!token) return c.json({ ok: false, code: 'NOT_FOUND', message: 'Creator portal not found.' }, 404);
+  const reg = await lookupPartnerPortalToken(c.env, token);
+  let ws = reg?.workspaceSlug ?? null;
+  if (!ws && !isCloudflareAccessEnabled(c.env) && !isProductionEnv(c.env)) {
+    const session = await requireSession(c.req.raw, c.env);
+    if (session?.user.workspaceSlug) ws = sanitizeWorkspaceSlug(session.user.workspaceSlug);
+  }
+  if (!ws) return c.json({ ok: false, code: 'NOT_FOUND', message: 'Creator portal not found.' }, 404);
+  return forwardToWorkspace(c.env, ws, `/public-partner/${encodeURIComponent(token)}`, { method: 'GET' });
+});
+
+// ─── BREL V2 STEP 2: AD FEEDBACK, AD SPEND & POST-PURCHASE SURVEY ────────────
+async function dispatchAdFeedbackForSale(env: BrelEnv, ws: string, saleId: string): Promise<void> {
+  try {
+    const [secRes, saleRes] = await Promise.all([
+      forwardToWorkspace(env, ws, '/integrations/ad-feedback/secrets', { method: 'GET' }),
+      forwardToWorkspace(env, ws, `/sales/${encodeURIComponent(saleId)}/ad-feedback-context`, { method: 'GET' }),
+    ]);
+    if (!secRes.ok || !saleRes.ok) return;
+    const sec = (await secRes.json().catch(() => ({}))) as {
+      config?: import('./types.js').AdFeedbackConfig;
+      metaAccessToken?: string;
+      googleDeveloperToken?: string;
+      googleAccessToken?: string;
+    };
+    const saleData = (await saleRes.json().catch(() => ({}))) as {
+      sale?: { id: string; netCents: number; currency: string; fbclid: string; gclid: string; createdAt: string };
+    };
+    const cfg = sec.config;
+    const sale = saleData.sale;
+    if (!cfg || !sale) return;
+
+    const testBase = !isProductionEnv(env) ? (env as { AD_FEEDBACK_TEST_BASE?: string }).AD_FEEDBACK_TEST_BASE : undefined;
+
+    if (cfg.metaEnabled && cfg.metaPixelId && sec.metaAccessToken && sale.fbclid) {
+      const payload = buildMetaPurchasePayload({
+        saleId: sale.id,
+        eventTimeSec: Math.floor((Date.parse(sale.createdAt) || Date.now()) / 1000),
+        netCents: sale.netCents,
+        currency: sale.currency,
+        fbclid: sale.fbclid,
+        includeHashedEmail: false,
+      });
+      const res = await dispatchAdFeedbackEvent({
+        platform: 'meta',
+        testBaseUrl: testBase,
+        metaPixelId: cfg.metaPixelId,
+        metaAccessToken: sec.metaAccessToken,
+        payload,
+      });
+      await forwardToWorkspace(env, ws, '/ad-conversion-logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: sale.id,
+          platform: 'meta',
+          eventId: `brel_sale_${sale.id}`,
+          clickToken: sale.fbclid.slice(0, 64),
+          valueCents: sale.netCents,
+          currency: sale.currency,
+          status: res.status,
+          httpStatus: res.httpStatus,
+          errorMessage: res.errorMessage,
+        }),
+      });
+    }
+
+    if (cfg.googleEnabled && cfg.googleCustomerId && cfg.googleConversionActionId && sec.googleAccessToken && sale.gclid) {
+      const payload = buildGoogleClickConversionPayload({
+        customerId: cfg.googleCustomerId,
+        conversionActionId: cfg.googleConversionActionId,
+        gclid: sale.gclid,
+        saleId: sale.id,
+        netCents: sale.netCents,
+        currency: sale.currency,
+        conversionTimeIso: sale.createdAt,
+      });
+      const res = await dispatchAdFeedbackEvent({
+        platform: 'google',
+        testBaseUrl: testBase,
+        googleCustomerId: cfg.googleCustomerId,
+        googleDeveloperToken: sec.googleDeveloperToken,
+        googleAccessToken: sec.googleAccessToken,
+        payload,
+      });
+      await forwardToWorkspace(env, ws, '/ad-conversion-logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: sale.id,
+          platform: 'google',
+          eventId: `brel_sale_${sale.id}`,
+          clickToken: sale.gclid.slice(0, 64),
+          valueCents: sale.netCents,
+          currency: sale.currency,
+          status: res.status,
+          httpStatus: res.httpStatus,
+          errorMessage: res.errorMessage,
+        }),
+      });
+    }
+  } catch {
+    // Non-blocking ad feedback must never break webhooks.
+  }
+}
+
+app.get('/api/integrations/ad-feedback', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', { method: 'GET' });
+});
+
+app.put('/api/integrations/ad-feedback', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const modifiesSecrets = Boolean(
+    (typeof body.metaAccessToken === 'string' && body.metaAccessToken.trim()) ||
+      (typeof body.googleDeveloperToken === 'string' && body.googleDeveloperToken.trim()) ||
+      (typeof body.googleAccessToken === 'string' && body.googleAccessToken.trim()) ||
+      body.clearMetaToken === true ||
+      body.clearGoogleTokens === true,
+  );
+  if (modifiesSecrets) {
+    const stepUp = await requireStepUpSession(c.req.raw, c.env);
+    if (!stepUp.ok) return stepUp.response;
+  }
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/integrations/ad-feedback', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+});
+
+app.post('/api/integrations/ad-feedback/test', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const body = (await c.req.json().catch(() => ({}))) as { platform?: string; testEventCode?: string };
+  const platform = body.platform === 'google' ? 'google' : 'meta';
+  const secRes = await forwardToWorkspace(c.env, ws, '/integrations/ad-feedback/secrets', { method: 'GET' });
+  const sec = (await secRes.json().catch(() => ({}))) as {
+    config?: import('./types.js').AdFeedbackConfig;
+    metaAccessToken?: string;
+    googleDeveloperToken?: string;
+    googleAccessToken?: string;
+  };
+  const cfg = sec.config;
+  if (!cfg) return c.json({ ok: false, message: 'Ad sync settings not found.' }, 404);
+  const testBase = !isProductionEnv(c.env) ? (c.env as { AD_FEEDBACK_TEST_BASE?: string }).AD_FEEDBACK_TEST_BASE : undefined;
+  const eventId = `brel_test_${Date.now()}`;
+  const payload =
+    platform === 'meta'
+      ? buildMetaPurchasePayload({
+          saleId: eventId,
+          eventTimeSec: Math.floor(Date.now() / 1000),
+          netCents: 100,
+          currency: 'USD',
+          fbclid: 'brel_test_fbclid',
+          includeHashedEmail: false,
+        })
+      : buildGoogleClickConversionPayload({
+          customerId: cfg.googleCustomerId || '0000000000',
+          conversionActionId: cfg.googleConversionActionId || '0',
+          gclid: 'brel_test_gclid',
+          saleId: eventId,
+          netCents: 100,
+          currency: 'USD',
+          conversionTimeIso: new Date().toISOString(),
+        });
+  const result = await dispatchAdFeedbackEvent({
+    platform,
+    testBaseUrl: testBase,
+    metaPixelId: cfg.metaPixelId,
+    metaAccessToken: sec.metaAccessToken,
+    googleCustomerId: cfg.googleCustomerId,
+    googleDeveloperToken: sec.googleDeveloperToken,
+    googleAccessToken: sec.googleAccessToken,
+    payload,
+    testEventCode: body.testEventCode,
+  });
+  await forwardToWorkspace(c.env, ws, '/ad-conversion-logs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      saleId: eventId,
+      platform,
+      eventId,
+      clickToken: 'test_event',
+      valueCents: 100,
+      currency: 'USD',
+      status: result.status,
+      httpStatus: result.httpStatus,
+      errorMessage: result.errorMessage,
+    }),
+  });
+  return c.json({ ok: result.ok, result });
+});
+
+app.get('/api/ad-spend', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/ad-spend', { method: 'GET' });
+});
+
+app.post('/api/ad-spend', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/ad-spend', undefined, c.req.raw);
+});
+
+app.post('/api/ad-spend/import-csv', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/ad-spend/import-csv', undefined, c.req.raw);
+});
+
+app.delete('/api/ad-spend/:id', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, `/ad-spend/${encodeURIComponent(c.req.param('id'))}`, { method: 'DELETE' });
+});
+
+app.get('/api/survey/config', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const origin = readExternalOrigin(c.req.raw);
+  const res = await forwardToWorkspace(c.env, ws, `/survey/config?origin=${encodeURIComponent(origin)}`, { method: 'GET' });
+  if (res.ok) {
+    const data = (await res.clone().json().catch(() => ({}))) as { config?: { sitePixelToken?: string } };
+    if (data.config?.sitePixelToken) {
+      await registerWebhookToken(c.env, data.config.sitePixelToken, ws);
+    }
+  }
+  return res;
+});
+
+app.put('/api/survey/config', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  const origin = readExternalOrigin(c.req.raw);
+  return forwardToWorkspace(c.env, ws, `/survey/config?origin=${encodeURIComponent(origin)}`, undefined, c.req.raw);
+});
+
+app.get('/api/survey/summary', async (c) => {
+  const auth = await requireVerifiedSession(c.req.raw, c.env);
+  if (!auth.ok) return auth.response;
+  const ws = sanitizeWorkspaceSlug(auth.session.user.workspaceSlug);
+  return forwardToWorkspace(c.env, ws, '/survey/summary', { method: 'GET' });
+});
+
+app.options('/api/pixel/survey/:token', () => {
+  return withPixelCors(new Response(null, { status: 204 }));
+});
+
+app.post('/api/pixel/survey/:token', async (c) => {
+  const token = c.req.param('token').trim();
+  const ws = await lookupWebhookWorkspace(c.env, token);
+  if (!ws) {
+    return withPixelCors(c.json({ ok: false, code: 'NOT_FOUND', message: 'Unknown survey endpoint.' }, 404));
+  }
+  const rawBytes = await c.req.raw.arrayBuffer();
+  if (rawBytes.byteLength > 8_192) {
+    return withPixelCors(c.json({ ok: false, code: 'PAYLOAD_TOO_LARGE', message: 'Payload exceeds 8KB limit.' }, 413));
+  }
+  const res = await forwardToWorkspace(c.env, ws, '/pixel/survey', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: rawBytes,
+  });
+  return withPixelCors(res);
+});
 
 // ─── PRO FEATURES: A/B SPLIT TESTING ──────────────────────────────────────────
 app.get('/api/links/:id/ab-stats', async (c) => {

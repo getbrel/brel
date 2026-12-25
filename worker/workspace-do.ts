@@ -2,6 +2,9 @@ import type { BaseWorkerEnv } from './worker-env.js';
 import type {
   AbTestStatsResponse,
   AbVariant,
+  AdConversionLogRecord,
+  AdFeedbackConfig,
+  AdSpendEntryRecord,
   AgentActivityRecord,
   AgentKeyRecord,
   AnalyticsEventRecord,
@@ -12,6 +15,17 @@ import type {
   EngagementSummary,
   FolderRecord,
   GeoRules,
+  HijackFlagRecord,
+  HijackReason,
+  HijackResolution,
+  PartnerCommissionRecord,
+  PartnerCommissionStatus,
+  PartnerCommissionType,
+  PartnerPayoutRail,
+  PartnerRecord,
+  PartnersDashboardResponse,
+  PayoutBatchRecord,
+  PublicCreatorPortalPayload,
   PublicReportConfig,
   PublicSponsorReportPayload,
   QrStyleConfig,
@@ -22,15 +36,29 @@ import type {
   ShopifyIntegrationConfig,
   StripeIntegrationConfig,
   StripeWebhookEventLog,
+  SurveyConfig,
+  SurveySummaryResponse,
   TagRecord,
   UtmTemplateRecord,
 } from './types.js';
 
+import { parseAdSpendCsv } from './ad-feedback.js';
 import { decryptSecret, encryptSecret, isCurrentSecretVersion } from './auth-crypto.js';
 import { handleAuthStoreRequest } from './auth-store.js';
 import { isProductionEnv } from './cf-access.js';
 import { computeDigestPreview, type DigestEventRow } from './digest.js';
 import { classifyDirectVisit } from './direct-attribution.js';
+import {
+  build1099SummaryCsv,
+  buildPayoutCsv,
+  computePartnerCommissionCents,
+  computeRefundAdjustedCommissionCents,
+  evaluateHijackRules,
+  formatCommissionLabel,
+  isPartnerOver1099Threshold,
+  isPromoOnlyAttribution,
+  type PayoutCsvRow,
+} from './partners.js';
 import { isReservedPlatformHost, normalizeHostname } from './registry.js';
 
 export interface BrelEnv extends BaseWorkerEnv {
@@ -644,6 +672,139 @@ export class LinkWorkspaceDO {
         updated_at TEXT NOT NULL
       )
     `);
+
+    // Brel v2 Step 1: Partners, Commissions, Hijack Flags, Payout Batches & Portal Registry
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS partners (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        handle TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        country TEXT NOT NULL DEFAULT 'US',
+        status TEXT NOT NULL DEFAULT 'active',
+        commission_type TEXT NOT NULL DEFAULT 'percent',
+        commission_bps INTEGER NOT NULL DEFAULT 1500,
+        commission_flat_cents INTEGER NOT NULL DEFAULT 0,
+        hold_days INTEGER NOT NULL DEFAULT 14,
+        link_id TEXT NOT NULL DEFAULT '',
+        promo_code TEXT NOT NULL DEFAULT '',
+        payout_method TEXT NOT NULL DEFAULT 'wise',
+        payout_recipient TEXT NOT NULL DEFAULT '',
+        portal_token TEXT NOT NULL UNIQUE,
+        portal_token_hash TEXT NOT NULL,
+        self_buyer_keys_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_link ON partners(link_id)`);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_promo ON partners(promo_code)`);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_portal ON partners(portal_token)`);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS partner_commissions (
+        id TEXT PRIMARY KEY,
+        partner_id TEXT NOT NULL,
+        sale_id TEXT NOT NULL UNIQUE,
+        order_id TEXT NOT NULL DEFAULT '',
+        link_id TEXT NOT NULL DEFAULT '',
+        net_amount_cents INTEGER NOT NULL DEFAULT 0,
+        commission_cents INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        clears_at TEXT NOT NULL,
+        payout_batch_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partner_comm_partner ON partner_commissions(partner_id)`);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partner_comm_status ON partner_commissions(status)`);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partner_comm_sale ON partner_commissions(sale_id)`);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS hijack_flags (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL,
+        partner_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        saved_cents INTEGER NOT NULL DEFAULT 0,
+        details TEXT NOT NULL DEFAULT '',
+        resolution TEXT NOT NULL DEFAULT 'open',
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_hijack_flags_partner ON hijack_flags(partner_id)`);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_hijack_flags_resolution ON hijack_flags(resolution)`);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS payout_batches (
+        id TEXT PRIMARY KEY,
+        period_label TEXT NOT NULL,
+        total_cents INTEGER NOT NULL DEFAULT 0,
+        partner_count INTEGER NOT NULL DEFAULT 0,
+        rail TEXT NOT NULL DEFAULT 'wise',
+        status TEXT NOT NULL DEFAULT 'draft',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        paid_at TEXT
+      )
+    `);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS partner_portal_registry (
+        token TEXT PRIMARY KEY,
+        workspace_slug TEXT NOT NULL,
+        partner_id TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      )
+    `);
+
+    // Brel v2 Step 2: Server-Side Ad Feedback Logs, Ad Spend & Post-Purchase Survey
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ad_conversion_logs (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL DEFAULT '',
+        platform TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        click_token TEXT NOT NULL DEFAULT '',
+        value_cents INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        status TEXT NOT NULL DEFAULT 'skipped',
+        http_status INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_ad_conv_sale_plat ON ad_conversion_logs(sale_id, platform)`);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ad_spend_entries (
+        id TEXT PRIMARY KEY,
+        spend_date TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        campaign_name TEXT NOT NULL DEFAULT '',
+        spend_cents INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_ad_spend_date ON ad_spend_entries(spend_date)`);
+
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS survey_responses (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL DEFAULT '',
+        order_id TEXT NOT NULL DEFAULT '',
+        answer TEXT NOT NULL,
+        other_text TEXT NOT NULL DEFAULT '',
+        landing_path TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_survey_resp_ts ON survey_responses(created_at)`);
 
     const geoMigrationDone = this.state.storage.sql
       .exec(`SELECT value FROM integration_settings WHERE key = 'migration_backfill_conversion_geo_v1' LIMIT 1`)
@@ -1626,7 +1787,546 @@ export class LinkWorkspaceDO {
     if (!isDirect) {
       this.recalculateLinkConversionTotals(params.link.id);
     }
+    if (params.eventType === 'sale' && saleRecordId) {
+      this.evaluatePartnerCommissionForSale({
+        saleRecordId,
+        orderId: params.shopifyOrderId || invoiceId || params.checkoutSessionId || saleRecordId,
+        linkId: params.link.id,
+        promoCode: params.promoCode ?? '',
+        attributionSource: finalAttrSource,
+        netCents: params.netCents,
+        resolvedClickId,
+        buyerKeys: [
+          params.customerExternalId ?? '',
+          params.stripeCustomerId ?? '',
+          params.email ?? '',
+          customer.id,
+        ].filter(Boolean),
+        nowIso: now,
+      });
+    }
     return { eventId, saleRecordId, customer };
+  }
+
+  private promoteClearedCommissions(nowIso = new Date().toISOString()): void {
+    this.state.storage.sql.exec(
+      `UPDATE partner_commissions SET status = 'cleared', updated_at = ?
+       WHERE status = 'pending' AND clears_at <= ?`,
+      nowIso,
+      nowIso,
+    );
+  }
+
+  private evaluatePartnerCommissionForSale(params: {
+    saleRecordId: string;
+    orderId: string;
+    linkId: string;
+    promoCode: string;
+    attributionSource: string;
+    netCents: number;
+    resolvedClickId: string;
+    buyerKeys: string[];
+    nowIso: string;
+  }): void {
+    const cleanPromo = (params.promoCode || '').trim().toUpperCase();
+    const partnerRow = this.state.storage.sql
+      .exec(
+        `SELECT * FROM partners
+         WHERE status = 'active'
+           AND (
+             (? != '' AND link_id = ?)
+             OR (? != '' AND UPPER(promo_code) = ?)
+           )
+         ORDER BY CASE WHEN link_id = ? THEN 0 ELSE 1 END
+         LIMIT 1`,
+        params.linkId,
+        params.linkId,
+        cleanPromo,
+        cleanPromo,
+        params.linkId,
+      )
+      .toArray()[0];
+    if (!partnerRow) return;
+
+    const partnerId = String(partnerRow.id);
+    const linkId = String(partnerRow.link_id || params.linkId);
+    const commType: PartnerCommissionType = partnerRow.commission_type === 'flat' ? 'flat' : 'percent';
+    const commBps = Number(partnerRow.commission_bps) || 0;
+    const commFlat = Number(partnerRow.commission_flat_cents) || 0;
+    const holdDays = Math.max(0, Math.min(90, Number(partnerRow.hold_days) || 0));
+    const commissionCents = computePartnerCommissionCents(params.netCents, commType, commBps, commFlat);
+    if (commissionCents <= 0) return;
+
+    const existing = this.state.storage.sql
+      .exec(`SELECT id FROM partner_commissions WHERE sale_id = ? LIMIT 1`, params.saleRecordId)
+      .toArray()[0];
+    if (existing) return;
+
+    const nowMs = Date.parse(params.nowIso) || Date.now();
+    const cutoff30d = new Date(nowMs - 30 * 86_400_000).toISOString();
+    const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
+
+    let hasMatchingClickIn30Days = false;
+    if (params.resolvedClickId) {
+      const clickHit = this.state.storage.sql
+        .exec(
+          `SELECT id FROM events WHERE click_id = ? AND event_type = 'click' AND timestamp >= ? LIMIT 1`,
+          params.resolvedClickId,
+          cutoff30d,
+        )
+        .toArray()[0];
+      hasMatchingClickIn30Days = Boolean(clickHit);
+    }
+
+    const promoOrdersRow = this.state.storage.sql
+      .exec(
+        `SELECT COUNT(*) AS cnt FROM sales_records
+         WHERE (link_id = ? OR (? != '' AND LOWER(attribution_source) LIKE '%promo%'))
+           AND created_at >= ?
+           AND (LOWER(attribution_source) LIKE '%promo%' OR LOWER(attribution_source) LIKE '%discount%' OR LOWER(attribution_source) LIKE '%coupon%')`,
+        linkId,
+        cleanPromo,
+        cutoff7d,
+      )
+      .toArray()[0];
+    const clickOrdersRow = this.state.storage.sql
+      .exec(
+        `SELECT COUNT(*) AS cnt FROM sales_records
+         WHERE link_id = ? AND created_at >= ?
+           AND LOWER(attribution_source) NOT LIKE '%promo%'
+           AND LOWER(attribution_source) NOT LIKE '%discount%'
+           AND LOWER(attribution_source) NOT LIKE '%coupon%'`,
+        linkId,
+        cutoff7d,
+      )
+      .toArray()[0];
+    const clicks7dRow = this.state.storage.sql
+      .exec(
+        `SELECT COUNT(*) AS cnt FROM events WHERE link_id = ? AND event_type = 'click' AND timestamp >= ?`,
+        linkId,
+        cutoff7d,
+      )
+      .toArray()[0];
+
+    const selfKeys = parseJsonSafe<string[]>(String(partnerRow.self_buyer_keys_json ?? '[]'), []);
+    const recent7dPromoOnlyOrders =
+      (Number(promoOrdersRow?.cnt) || 0) + (isPromoOnlyAttribution(params.attributionSource) ? 0 : 0);
+    const hijack = evaluateHijackRules({
+      attributionSource: params.attributionSource,
+      hasMatchingClickIn30Days,
+      buyerKeys: params.buyerKeys,
+      partnerSelfBuyerKeys: Array.isArray(selfKeys) ? selfKeys : [],
+      partnerEmail: String(partnerRow.email ?? ''),
+      recent7dPromoOnlyOrders,
+      recent7dClickOrders: Number(clickOrdersRow?.cnt) || 0,
+      recent7dLinkClicks: Number(clicks7dRow?.cnt) || 0,
+    });
+
+    const clearsAt = new Date(nowMs + holdDays * 86_400_000).toISOString();
+    const status: PartnerCommissionStatus = hijack.flagged
+      ? 'held_fraud'
+      : holdDays === 0
+        ? 'cleared'
+        : 'pending';
+    const commId = `pcm_${generateRandomSlug(10)}`;
+
+    this.state.storage.sql.exec(
+      `INSERT INTO partner_commissions (
+        id, partner_id, sale_id, order_id, link_id, net_amount_cents, commission_cents,
+        status, clears_at, payout_batch_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+      commId,
+      partnerId,
+      params.saleRecordId,
+      params.orderId,
+      params.linkId,
+      params.netCents,
+      commissionCents,
+      status,
+      clearsAt,
+      params.nowIso,
+      params.nowIso,
+    );
+
+    if (hijack.flagged && hijack.reason) {
+      this.state.storage.sql.exec(
+        `INSERT INTO hijack_flags (
+          id, sale_id, partner_id, reason, saved_cents, details, resolution, created_at, resolved_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL)`,
+        `hjk_${generateRandomSlug(10)}`,
+        params.saleRecordId,
+        partnerId,
+        hijack.reason,
+        commissionCents,
+        hijack.details ?? '',
+        params.nowIso,
+      );
+    }
+  }
+
+  private reconcilePartnerCommissionForSale(
+    saleRecordId: string,
+    nextStatus: SaleStatus,
+    nextEffectiveCents: number,
+    originalNetCents: number,
+  ): void {
+    const commRow = this.state.storage.sql
+      .exec(`SELECT * FROM partner_commissions WHERE sale_id = ? LIMIT 1`, saleRecordId)
+      .toArray()[0];
+    if (!commRow) return;
+    const prevStatus = String(commRow.status) as PartnerCommissionStatus;
+    if (prevStatus === 'paid' || prevStatus === 'held_fraud') return;
+
+    const partnerRow = this.state.storage.sql
+      .exec(`SELECT commission_type, commission_bps, commission_flat_cents FROM partners WHERE id = ? LIMIT 1`, String(commRow.partner_id))
+      .toArray()[0];
+    if (!partnerRow) return;
+
+    const commType: PartnerCommissionType = partnerRow.commission_type === 'flat' ? 'flat' : 'percent';
+    const commBps = Number(partnerRow.commission_bps) || 0;
+    const commFlat = Number(partnerRow.commission_flat_cents) || 0;
+    const prevCommCents = Number(commRow.commission_cents) || 0;
+    const now = new Date().toISOString();
+
+    if (nextStatus === 'refunded' || nextStatus === 'disputed' || nextStatus === 'dispute_lost') {
+      if (prevStatus !== 'voided_refund' && prevCommCents > 0) {
+        this.state.storage.sql.exec(
+          `UPDATE partner_commissions SET status = 'voided_refund', commission_cents = 0, net_amount_cents = ?, updated_at = ? WHERE id = ?`,
+          Math.max(0, Math.round(nextEffectiveCents)),
+          now,
+          String(commRow.id),
+        );
+        this.state.storage.sql.exec(
+          `INSERT INTO hijack_flags (
+            id, sale_id, partner_id, reason, saved_cents, details, resolution, created_at, resolved_at
+          ) VALUES (?, ?, ?, 'refund_clawback', ?, ?, 'blocked', ?, ?)`,
+          `hjk_${generateRandomSlug(10)}`,
+          saleRecordId,
+          String(commRow.partner_id),
+          prevCommCents,
+          nextStatus === 'refunded'
+            ? 'Full refund reversed the commission automatically.'
+            : 'Dispute reversed the commission automatically.',
+          now,
+          now,
+        );
+      }
+      return;
+    }
+
+    if (nextStatus === 'partial_refund') {
+      const nextComm = computeRefundAdjustedCommissionCents(
+        originalNetCents,
+        nextEffectiveCents,
+        commType,
+        commBps,
+        commFlat,
+      );
+      const delta = Math.max(0, prevCommCents - nextComm);
+      this.state.storage.sql.exec(
+        `UPDATE partner_commissions SET commission_cents = ?, net_amount_cents = ?, updated_at = ? WHERE id = ?`,
+        nextComm,
+        Math.max(0, Math.round(nextEffectiveCents)),
+        now,
+        String(commRow.id),
+      );
+      if (delta > 0) {
+        this.state.storage.sql.exec(
+          `INSERT INTO hijack_flags (
+            id, sale_id, partner_id, reason, saved_cents, details, resolution, created_at, resolved_at
+          ) VALUES (?, ?, ?, 'refund_clawback', ?, ?, 'blocked', ?, ?)`,
+          `hjk_${generateRandomSlug(10)}`,
+          saleRecordId,
+          String(commRow.partner_id),
+          delta,
+          'Partial refund adjusted the commission pro-rata.',
+          now,
+          now,
+        );
+      }
+      return;
+    }
+
+    if (nextStatus === 'dispute_won' && prevStatus === 'voided_refund') {
+      const restored = computeRefundAdjustedCommissionCents(
+        originalNetCents,
+        nextEffectiveCents,
+        commType,
+        commBps,
+        commFlat,
+      );
+      const nextCommStatus: PartnerCommissionStatus =
+        String(commRow.clears_at) <= now ? 'cleared' : 'pending';
+      this.state.storage.sql.exec(
+        `UPDATE partner_commissions SET status = ?, commission_cents = ?, net_amount_cents = ?, updated_at = ? WHERE id = ?`,
+        nextCommStatus,
+        restored,
+        Math.max(0, Math.round(nextEffectiveCents)),
+        now,
+        String(commRow.id),
+      );
+    }
+  }
+
+  private buildPartnersDashboard(): PartnersDashboardResponse {
+    const nowIso = new Date().toISOString();
+    this.promoteClearedCommissions(nowIso);
+    const year = new Date(nowIso).getUTCFullYear();
+    const yearStart = `${year}-01-01T00:00:00.000Z`;
+
+    const pRows = this.state.storage.sql
+      .exec(`SELECT * FROM partners ORDER BY created_at DESC`)
+      .toArray();
+    const cRows = this.state.storage.sql
+      .exec(`SELECT * FROM partner_commissions`)
+      .toArray();
+    const fRows = this.state.storage.sql
+      .exec(`SELECT * FROM hijack_flags ORDER BY created_at DESC LIMIT 200`)
+      .toArray();
+    const bRows = this.state.storage.sql
+      .exec(`SELECT * FROM payout_batches ORDER BY created_at DESC LIMIT 50`)
+      .toArray();
+    const lRows = this.state.storage.sql
+      .exec(`SELECT id, key, clicks, sales, sale_amount_cents FROM links`)
+      .toArray();
+
+    const linkById = new Map<string, { key: string; clicks: number; sales: number; saleAmountCents: number }>();
+    for (const lr of lRows) {
+      linkById.set(String(lr.id), {
+        key: String(lr.key ?? ''),
+        clicks: Number(lr.clicks) || 0,
+        sales: Number(lr.sales) || 0,
+        saleAmountCents: Number(lr.sale_amount_cents) || 0,
+      });
+    }
+
+    const partnerMap = new Map<string, PartnerRecord>();
+    const partners: PartnerRecord[] = pRows.map((r) => {
+      const linkInfo = linkById.get(String(r.link_id ?? ''));
+      const rec: PartnerRecord = {
+        id: String(r.id),
+        slug: String(r.slug),
+        displayName: String(r.display_name),
+        handle: String(r.handle ?? ''),
+        email: String(r.email ?? ''),
+        country: String(r.country ?? 'US').toUpperCase(),
+        status: r.status === 'paused' ? 'paused' : 'active',
+        commissionType: r.commission_type === 'flat' ? 'flat' : 'percent',
+        commissionBps: Number(r.commission_bps) || 0,
+        commissionFlatCents: Number(r.commission_flat_cents) || 0,
+        holdDays: Number(r.hold_days) || 0,
+        linkId: String(r.link_id ?? ''),
+        linkSlug: linkInfo?.key ?? String(r.slug ?? ''),
+        promoCode: String(r.promo_code ?? ''),
+        payoutMethod: (['wise', 'mercury_ach', 'paypal'].includes(String(r.payout_method))
+          ? String(r.payout_method)
+          : 'wise') as PartnerPayoutRail,
+        payoutRecipient: String(r.payout_recipient ?? ''),
+        portalToken: String(r.portal_token ?? ''),
+        selfBuyerKeys: parseJsonSafe<string[]>(String(r.self_buyer_keys_json ?? '[]'), []),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+        clicks: linkInfo?.clicks ?? 0,
+        orders: 0,
+        netSalesCents: 0,
+        pendingCents: 0,
+        clearedCents: 0,
+        paidYtdCents: 0,
+        heldFraudCents: 0,
+        voidedRefundCents: 0,
+        openFlagsCount: 0,
+        requires1099: false,
+      };
+      partnerMap.set(rec.id, rec);
+      return rec;
+    });
+
+    for (const cr of cRows) {
+      const p = partnerMap.get(String(cr.partner_id));
+      if (!p) continue;
+      const st = String(cr.status) as PartnerCommissionStatus;
+      const amt = Number(cr.commission_cents) || 0;
+      const net = Number(cr.net_amount_cents) || 0;
+      if (st !== 'voided_refund' && st !== 'held_fraud') {
+        p.orders += 1;
+        p.netSalesCents += net;
+      }
+      if (st === 'pending') p.pendingCents += amt;
+      else if (st === 'cleared') p.clearedCents += amt;
+      else if (st === 'held_fraud') p.heldFraudCents += amt;
+      else if (st === 'voided_refund') p.voidedRefundCents += amt;
+      else if (st === 'paid' && String(cr.updated_at || cr.created_at) >= yearStart) {
+        p.paidYtdCents += amt;
+      }
+    }
+
+    let cashProtectedCents = 0;
+    let openFlagsCount = 0;
+    const flags: HijackFlagRecord[] = fRows.map((fr) => {
+      const p = partnerMap.get(String(fr.partner_id));
+      const resolution = (['open', 'blocked', 'dismissed'].includes(String(fr.resolution))
+        ? String(fr.resolution)
+        : 'open') as HijackResolution;
+      const saved = Number(fr.saved_cents) || 0;
+      if (resolution === 'open') {
+        openFlagsCount += 1;
+        if (p) p.openFlagsCount += 1;
+        cashProtectedCents += saved;
+      } else if (resolution === 'blocked') {
+        cashProtectedCents += saved;
+      }
+      return {
+        id: String(fr.id),
+        saleId: String(fr.sale_id),
+        partnerId: String(fr.partner_id),
+        partnerName: p?.displayName ?? 'Partner',
+        partnerHandle: p?.handle ?? '',
+        promoCode: p?.promoCode ?? '',
+        reason: String(fr.reason) as HijackReason,
+        savedCents: saved,
+        details: String(fr.details ?? ''),
+        resolution,
+        createdAt: String(fr.created_at),
+        resolvedAt: fr.resolved_at ? String(fr.resolved_at) : null,
+      };
+    });
+
+    let activePartners = 0;
+    let clearedCents = 0;
+    let pendingCents = 0;
+    let paidYtdCents = 0;
+    let partnersOver1099Count = 0;
+    for (const p of partners) {
+      p.requires1099 = isPartnerOver1099Threshold(p.country, p.paidYtdCents);
+      if (p.status === 'active') activePartners += 1;
+      clearedCents += p.clearedCents;
+      pendingCents += p.pendingCents;
+      paidYtdCents += p.paidYtdCents;
+      if (p.requires1099) partnersOver1099Count += 1;
+    }
+
+    const batches: PayoutBatchRecord[] = bRows.map((br) => ({
+      id: String(br.id),
+      periodLabel: String(br.period_label),
+      totalCents: Number(br.total_cents) || 0,
+      partnerCount: Number(br.partner_count) || 0,
+      rail: (['wise', 'mercury_ach', 'paypal'].includes(String(br.rail))
+        ? String(br.rail)
+        : 'wise') as PartnerPayoutRail,
+      status: (['draft', 'exported', 'paid'].includes(String(br.status))
+        ? String(br.status)
+        : 'draft') as PayoutBatchRecord['status'],
+      notes: String(br.notes ?? ''),
+      createdAt: String(br.created_at),
+      paidAt: br.paid_at ? String(br.paid_at) : null,
+    }));
+
+    return {
+      ok: true,
+      partners,
+      flags,
+      batches,
+      summary: {
+        activePartners,
+        clearedCents,
+        pendingCents,
+        paidYtdCents,
+        cashProtectedCents,
+        openFlagsCount,
+        partnersOver1099Count,
+        year,
+      },
+    };
+  }
+
+  private getAdFeedbackConfig(_request: Request): { config: AdFeedbackConfig } {
+    const metaAccessEnc = this.getSetting('ad_meta_access_token_enc');
+    const googleDevEnc = this.getSetting('ad_google_dev_token_enc');
+    const googleAccessEnc = this.getSetting('ad_google_access_token_enc');
+
+    const cutoff30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const logRows = this.state.storage.sql
+      .exec(`SELECT * FROM ad_conversion_logs ORDER BY created_at DESC LIMIT 30`)
+      .toArray();
+    const metaCount = this.state.storage.sql
+      .exec(`SELECT COUNT(*) AS cnt FROM ad_conversion_logs WHERE platform = 'meta' AND status = 'sent' AND created_at >= ?`, cutoff30d)
+      .toArray()[0];
+    const googleCount = this.state.storage.sql
+      .exec(`SELECT COUNT(*) AS cnt FROM ad_conversion_logs WHERE platform = 'google' AND status = 'sent' AND created_at >= ?`, cutoff30d)
+      .toArray()[0];
+
+    const config: AdFeedbackConfig = {
+      metaEnabled: this.getSetting('ad_meta_enabled') === '1',
+      metaPixelId: this.getSetting('ad_meta_pixel_id'),
+      metaAccessTokenConfigured: Boolean(metaAccessEnc),
+      metaAccessTokenPrefix: this.getSetting('ad_meta_access_token_prefix') || null,
+      metaIncludeHashedEmail: this.getSetting('ad_meta_include_hashed_email') === '1',
+      googleEnabled: this.getSetting('ad_google_enabled') === '1',
+      googleCustomerId: this.getSetting('ad_google_customer_id'),
+      googleConversionActionId: this.getSetting('ad_google_conversion_action_id'),
+      googleDeveloperTokenConfigured: Boolean(googleDevEnc),
+      googleDeveloperTokenPrefix: this.getSetting('ad_google_dev_token_prefix') || null,
+      googleAccessTokenConfigured: Boolean(googleAccessEnc),
+      googleAccessTokenPrefix: this.getSetting('ad_google_access_token_prefix') || null,
+      sentMeta30d: Number(metaCount?.cnt) || 0,
+      sentGoogle30d: Number(googleCount?.cnt) || 0,
+      recentLogs: logRows.map((r) => ({
+        id: String(r.id),
+        saleId: String(r.sale_id ?? ''),
+        platform: r.platform === 'google' ? 'google' : 'meta',
+        eventId: String(r.event_id ?? ''),
+        clickToken: String(r.click_token ?? ''),
+        valueCents: Number(r.value_cents) || 0,
+        currency: String(r.currency ?? 'USD'),
+        status: (['sent', 'failed', 'skipped'].includes(String(r.status)) ? String(r.status) : 'skipped') as AdConversionLogRecord['status'],
+        httpStatus: Number(r.http_status) || 0,
+        errorMessage: String(r.error_message ?? ''),
+        createdAt: String(r.created_at),
+      })),
+    };
+
+    return { config };
+  }
+
+  private async resolveAdFeedbackSecrets(request: Request): Promise<{
+    config: AdFeedbackConfig;
+    metaAccessToken: string;
+    googleDeveloperToken: string;
+    googleAccessToken: string;
+  }> {
+    const keys = this.resolveEncryptionKeys(request);
+    const { config } = this.getAdFeedbackConfig(request);
+    const metaEnc = this.getSetting('ad_meta_access_token_enc');
+    const gDevEnc = this.getSetting('ad_google_dev_token_enc');
+    const gAccEnc = this.getSetting('ad_google_access_token_enc');
+    const [metaAccessToken, googleDeveloperToken, googleAccessToken] = await Promise.all([
+      metaEnc ? decryptSecret(metaEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
+      gDevEnc ? decryptSecret(gDevEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
+      gAccEnc ? decryptSecret(gAccEnc, keys.primary, keys.fallbacks).then((v) => v ?? '') : Promise.resolve(''),
+    ]);
+    return { config, metaAccessToken, googleDeveloperToken, googleAccessToken };
+  }
+
+  private getSurveyConfig(originHint = ''): SurveyConfig {
+    const token = this.ensureSitePixelToken();
+    const rawChoices = this.getSetting('survey_choices_json');
+    const parsed = parseJsonSafe<string[]>(rawChoices, [
+      'TikTok / Creator',
+      'Instagram',
+      'Google Search',
+      'ChatGPT / AI',
+      'Friend or Word of Mouth',
+      'Email Newsletter',
+    ]);
+    const choices = Array.isArray(parsed) && parsed.length > 0 ? parsed : ['Instagram', 'Google Search', 'Creator', 'ChatGPT / AI'];
+    const base = originHint || 'https://getbrel.com';
+    return {
+      enabled: this.getSetting('survey_enabled') !== '0',
+      question: this.getSetting('survey_question') || 'How did you hear about us?',
+      choices,
+      sitePixelToken: token,
+      endpointUrl: `${base}/api/pixel/survey/${encodeURIComponent(token)}`,
+    };
   }
 
   private getTagMap(): Map<string, string[]> {
@@ -3443,6 +4143,12 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           String(saleRow.event_id),
         );
         this.recalculateLinkConversionTotals(String(saleRow.link_id));
+        this.reconcilePartnerCommissionForSale(
+          String(saleRow.id),
+          nextStatus,
+          nextEffectiveCents,
+          netCents,
+        );
         logStripeEvent('processed', `Charge ${chargeId} ${nextStatus}: effective $${(nextEffectiveCents / 100).toFixed(2)}`);
         return Response.json({
           ok: true,
@@ -3508,6 +4214,12 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           String(saleRow.event_id),
         );
         this.recalculateLinkConversionTotals(String(saleRow.link_id));
+        this.reconcilePartnerCommissionForSale(
+          String(saleRow.id),
+          nextStatus,
+          nextEffectiveCents,
+          netCents,
+        );
         logStripeEvent('processed', `Dispute ${eventType} (${nextStatus}): effective $${(nextEffectiveCents / 100).toFixed(2)}`);
         return Response.json({
           ok: true,
@@ -4088,6 +4800,12 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           String(saleRow.event_id),
         );
         this.recalculateLinkConversionTotals(String(saleRow.link_id));
+        this.reconcilePartnerCommissionForSale(
+          String(saleRow.id),
+          nextStatus,
+          nextEffectiveCents,
+          netCents,
+        );
         logShopifyEvent('processed', `Shopify Order #${orderId} ${nextStatus}: effective $${(nextEffectiveCents / 100).toFixed(2)}`);
         return Response.json({
           ok: true,
@@ -4370,6 +5088,13 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       this.state.storage.sql.exec('DELETE FROM tags');
       this.state.storage.sql.exec('DELETE FROM folders');
       this.state.storage.sql.exec('DELETE FROM utm_templates');
+      this.state.storage.sql.exec('DELETE FROM partner_commissions');
+      this.state.storage.sql.exec('DELETE FROM hijack_flags');
+      this.state.storage.sql.exec('DELETE FROM payout_batches');
+      this.state.storage.sql.exec('DELETE FROM partners');
+      this.state.storage.sql.exec('DELETE FROM ad_conversion_logs');
+      this.state.storage.sql.exec('DELETE FROM ad_spend_entries');
+      this.state.storage.sql.exec('DELETE FROM survey_responses');
       return Response.json({ ok: true });
     }
 
@@ -5547,6 +6272,820 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         }
       }
       return Response.json({ ok: true, registered, skipped });
+    }
+
+    if (path.startsWith('/registry/partner-portal/')) {
+      const token = decodeURIComponent(path.slice('/registry/partner-portal/'.length)).trim();
+      if (!token) {
+        return Response.json({ ok: false, message: 'Portal token required.' }, { status: 400 });
+      }
+      if (request.method === 'GET') {
+        const row = this.state.storage.sql
+          .exec(`SELECT workspace_slug, partner_id FROM partner_portal_registry WHERE token = ?`, token)
+          .toArray()[0];
+        if (!row) {
+          return Response.json({ ok: false, code: 'NOT_FOUND', message: 'Creator portal not found.' }, { status: 404 });
+        }
+        return Response.json({ ok: true, workspaceSlug: String(row.workspace_slug), partnerId: String(row.partner_id ?? '') });
+      }
+      if (request.method === 'PUT') {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const ws = sanitizeStr(body.workspaceSlug, 64);
+        const partnerId = sanitizeStr(body.partnerId, 64) ?? '';
+        if (!ws) {
+          return Response.json({ ok: false, message: 'workspaceSlug required.' }, { status: 400 });
+        }
+        this.state.storage.sql.exec(
+          `INSERT INTO partner_portal_registry (token, workspace_slug, partner_id, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(token) DO UPDATE SET workspace_slug = excluded.workspace_slug, partner_id = excluded.partner_id, updated_at = excluded.updated_at`,
+          token,
+          ws,
+          partnerId,
+          new Date().toISOString(),
+        );
+        return Response.json({ ok: true, token, workspaceSlug: ws });
+      }
+      if (request.method === 'DELETE') {
+        const ws = sanitizeStr(url.searchParams.get('workspaceSlug'), 64);
+        if (ws) {
+          this.state.storage.sql.exec(`DELETE FROM partner_portal_registry WHERE token = ? AND workspace_slug = ?`, token, ws);
+        } else {
+          this.state.storage.sql.exec(`DELETE FROM partner_portal_registry WHERE token = ?`, token);
+        }
+        return Response.json({ ok: true });
+      }
+    }
+
+    // ─── BREL V2 STEP 1: PARTNERS, HIJACK FLAGS, PAYOUT BATCHES & PORTAL ─────
+    if (path === '/partners' && request.method === 'GET') {
+      return Response.json(this.buildPartnersDashboard());
+    }
+
+    if (path === '/partners' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const displayName = sanitizeStr(body.displayName, 80);
+      if (!displayName) {
+        return Response.json({ ok: false, message: 'Partner name is required.' }, { status: 400 });
+      }
+      const handleRaw = sanitizeStr(body.handle, 50) ?? displayName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const handle = handleRaw.startsWith('@') ? handleRaw : `@${handleRaw}`;
+      const slug = normalizeSlug(String(body.slug ?? handleRaw.replace(/^@/, ''))) ?? generateRandomSlug(6);
+      const email = sanitizeStr(body.email, 120) ?? '';
+      const country = (sanitizeStr(body.country, 8) ?? 'US').toUpperCase();
+      const status: 'active' | 'paused' = body.status === 'paused' ? 'paused' : 'active';
+      const commissionType: PartnerCommissionType = body.commissionType === 'flat' ? 'flat' : 'percent';
+      const commissionBps = Math.max(0, Math.min(10_000, Math.round(Number(body.commissionBps ?? 1500) || 0)));
+      const commissionFlatCents = Math.max(0, Math.round(Number(body.commissionFlatCents ?? 0) || 0));
+      const holdDays = Math.max(0, Math.min(90, Math.round(Number(body.holdDays ?? 14) || 0)));
+      const promoCode = normalizePromoCode(body.promoCode) ?? '';
+      const payoutMethod: PartnerPayoutRail = ['wise', 'mercury_ach', 'paypal'].includes(String(body.payoutMethod))
+        ? (String(body.payoutMethod) as PartnerPayoutRail)
+        : 'wise';
+      const payoutRecipient = sanitizeStr(body.payoutRecipient, 120) ?? email;
+      const selfBuyerKeys = Array.isArray(body.selfBuyerKeys)
+        ? body.selfBuyerKeys.map((x) => sanitizeStr(x, 120)).filter((x): x is string => Boolean(x))
+        : [];
+      let linkId = sanitizeStr(body.linkId, 64) ?? '';
+      const destUrl = isSafeHttpUrl(body.url) ? String(body.url).trim() : '';
+      const now = new Date().toISOString();
+
+      if (!linkId && destUrl) {
+        const existingSlug = this.state.storage.sql
+          .exec(`SELECT id FROM links WHERE LOWER(key) = LOWER(?) LIMIT 1`, slug)
+          .toArray()[0];
+        if (existingSlug) {
+          linkId = String(existingSlug.id);
+          if (promoCode) {
+            this.state.storage.sql.exec(`UPDATE links SET promo_code = ?, updated_at = ? WHERE id = ?`, promoCode, now, linkId);
+          }
+        } else {
+          linkId = `lnk_${generateRandomSlug(10)}`;
+          const domain = sanitizeStr(body.domain, 120) ?? 'brel.cc';
+          this.state.storage.sql.exec(
+            `INSERT INTO links (
+              id, domain, key, url, title, description, image, proxy, rewrite, do_index, archived,
+              track_conversion, password_hash, expires_at, expired_url, ios, android, geo_json,
+              test_variants_json, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
+              promo_code, comments, folder_id, clicks, leads, sales, sale_amount_cents, last_clicked, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, '', '', 0, 0, 0, 0, 1, NULL, NULL, NULL, NULL, NULL, '{}', '[]', 'partner', 'creator', ?, NULL, NULL, ?, ?, NULL, 0, 0, 0, 0, NULL, ?, ?)`,
+            linkId,
+            domain,
+            slug,
+            destUrl,
+            `${displayName} (${handle})`,
+            slug,
+            promoCode || null,
+            `Partner link for ${displayName}`,
+            now,
+            now,
+          );
+        }
+      } else if (linkId && promoCode) {
+        this.state.storage.sql.exec(`UPDATE links SET promo_code = ?, updated_at = ? WHERE id = ?`, promoCode, now, linkId);
+      }
+
+      const id = `prt_${generateRandomSlug(10)}`;
+      const portalToken = `pt_${generateRandomSlug(18)}`;
+      const portalTokenHash = await sha256Hex(portalToken);
+      this.state.storage.sql.exec(
+        `INSERT INTO partners (
+          id, slug, display_name, handle, email, country, status,
+          commission_type, commission_bps, commission_flat_cents, hold_days,
+          link_id, promo_code, payout_method, payout_recipient,
+          portal_token, portal_token_hash, self_buyer_keys_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        slug,
+        displayName,
+        handle,
+        email,
+        country,
+        status,
+        commissionType,
+        commissionBps,
+        commissionFlatCents,
+        holdDays,
+        linkId,
+        promoCode,
+        payoutMethod,
+        payoutRecipient,
+        portalToken,
+        portalTokenHash,
+        JSON.stringify(selfBuyerKeys),
+        now,
+        now,
+      );
+
+      const dash = this.buildPartnersDashboard();
+      const created = dash.partners.find((p) => p.id === id) ?? null;
+      return Response.json({ ok: true, partner: created, slugCreated: slug }, { status: 201 });
+    }
+
+    if (path.startsWith('/partners/flags/') && path.endsWith('/resolve') && request.method === 'POST') {
+      const flagId = decodeURIComponent(path.slice('/partners/flags/'.length, -'/resolve'.length));
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const resolution: HijackResolution = body.resolution === 'dismissed' ? 'dismissed' : 'blocked';
+      const flagRow = this.state.storage.sql
+        .exec(`SELECT * FROM hijack_flags WHERE id = ? LIMIT 1`, flagId)
+        .toArray()[0];
+      if (!flagRow) {
+        return Response.json({ ok: false, message: 'Flag not found.' }, { status: 404 });
+      }
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `UPDATE hijack_flags SET resolution = ?, resolved_at = ? WHERE id = ?`,
+        resolution,
+        now,
+        flagId,
+      );
+      if (resolution === 'dismissed') {
+        const commRow = this.state.storage.sql
+          .exec(`SELECT id, status, clears_at FROM partner_commissions WHERE sale_id = ? LIMIT 1`, String(flagRow.sale_id))
+          .toArray()[0];
+        if (commRow && commRow.status === 'held_fraud') {
+          const nextSt: PartnerCommissionStatus = String(commRow.clears_at) <= now ? 'cleared' : 'pending';
+          this.state.storage.sql.exec(
+            `UPDATE partner_commissions SET status = ?, updated_at = ? WHERE id = ?`,
+            nextSt,
+            now,
+            String(commRow.id),
+          );
+        }
+      } else {
+        this.state.storage.sql.exec(
+          `UPDATE partner_commissions SET status = 'held_fraud', updated_at = ? WHERE sale_id = ? AND status IN ('pending', 'cleared')`,
+          now,
+          String(flagRow.sale_id),
+        );
+      }
+      return Response.json({ ok: true, id: flagId, resolution });
+    }
+
+    if (path.startsWith('/partners/') && request.method === 'PATCH') {
+      const partnerId = decodeURIComponent(path.slice('/partners/'.length));
+      const existing = this.state.storage.sql
+        .exec(`SELECT * FROM partners WHERE id = ? LIMIT 1`, partnerId)
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ ok: false, message: 'Partner not found.' }, { status: 404 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const displayName = sanitizeStr(body.displayName, 80) ?? String(existing.display_name);
+      const handleRaw = sanitizeStr(body.handle, 50) ?? String(existing.handle);
+      const handle = handleRaw.startsWith('@') || !handleRaw ? handleRaw : `@${handleRaw}`;
+      const email = body.email !== undefined ? sanitizeStr(body.email, 120) ?? '' : String(existing.email);
+      const country = body.country !== undefined ? (sanitizeStr(body.country, 8) ?? 'US').toUpperCase() : String(existing.country);
+      const status = body.status === 'paused' ? 'paused' : body.status === 'active' ? 'active' : String(existing.status);
+      const commissionType: PartnerCommissionType =
+        body.commissionType === 'flat' ? 'flat' : body.commissionType === 'percent' ? 'percent' : (existing.commission_type === 'flat' ? 'flat' : 'percent');
+      const commissionBps =
+        body.commissionBps !== undefined
+          ? Math.max(0, Math.min(10_000, Math.round(Number(body.commissionBps) || 0)))
+          : Number(existing.commission_bps);
+      const commissionFlatCents =
+        body.commissionFlatCents !== undefined
+          ? Math.max(0, Math.round(Number(body.commissionFlatCents) || 0))
+          : Number(existing.commission_flat_cents);
+      const holdDays =
+        body.holdDays !== undefined
+          ? Math.max(0, Math.min(90, Math.round(Number(body.holdDays) || 0)))
+          : Number(existing.hold_days);
+      const promoCode =
+        body.promoCode !== undefined ? normalizePromoCode(body.promoCode) ?? '' : String(existing.promo_code ?? '');
+      const payoutMethod: PartnerPayoutRail =
+        body.payoutMethod && ['wise', 'mercury_ach', 'paypal'].includes(String(body.payoutMethod))
+          ? (String(body.payoutMethod) as PartnerPayoutRail)
+          : (String(existing.payout_method) as PartnerPayoutRail);
+      const payoutRecipient =
+        body.payoutRecipient !== undefined ? sanitizeStr(body.payoutRecipient, 120) ?? '' : String(existing.payout_recipient ?? '');
+      const now = new Date().toISOString();
+
+      this.state.storage.sql.exec(
+        `UPDATE partners SET
+          display_name = ?, handle = ?, email = ?, country = ?, status = ?,
+          commission_type = ?, commission_bps = ?, commission_flat_cents = ?, hold_days = ?,
+          promo_code = ?, payout_method = ?, payout_recipient = ?, updated_at = ?
+         WHERE id = ?`,
+        displayName,
+        handle,
+        email,
+        country,
+        status,
+        commissionType,
+        commissionBps,
+        commissionFlatCents,
+        holdDays,
+        promoCode,
+        payoutMethod,
+        payoutRecipient,
+        now,
+        partnerId,
+      );
+      const linkId = String(existing.link_id ?? '');
+      if (linkId && body.promoCode !== undefined) {
+        this.state.storage.sql.exec(
+          `UPDATE links SET promo_code = ?, updated_at = ? WHERE id = ?`,
+          promoCode || null,
+          now,
+          linkId,
+        );
+      }
+      const dash = this.buildPartnersDashboard();
+      return Response.json({ ok: true, partner: dash.partners.find((p) => p.id === partnerId) ?? null });
+    }
+
+    if (path.startsWith('/partners/') && request.method === 'DELETE') {
+      const partnerId = decodeURIComponent(path.slice('/partners/'.length));
+      const existing = this.state.storage.sql
+        .exec(`SELECT portal_token FROM partners WHERE id = ? LIMIT 1`, partnerId)
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ ok: false, message: 'Partner not found.' }, { status: 404 });
+      }
+      this.state.storage.sql.exec(`DELETE FROM partners WHERE id = ?`, partnerId);
+      return Response.json({ ok: true, portalToken: String(existing.portal_token ?? '') });
+    }
+
+    if (path === '/payouts/batches' && request.method === 'POST') {
+      const nowIso = new Date().toISOString();
+      this.promoteClearedCommissions(nowIso);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const rail: PartnerPayoutRail = ['wise', 'mercury_ach', 'paypal'].includes(String(body.rail))
+        ? (String(body.rail) as PartnerPayoutRail)
+        : 'wise';
+      const periodLabel =
+        sanitizeStr(body.periodLabel, 60) ??
+        new Date(nowIso).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+      const notes = sanitizeStr(body.notes, 200) ?? '';
+      const filterIds = Array.isArray(body.partnerIds)
+        ? new Set(body.partnerIds.map((x) => String(x)).filter(Boolean))
+        : null;
+
+      const clearedRows = this.state.storage.sql
+        .exec(
+          `SELECT c.id, c.partner_id, c.commission_cents, p.display_name, p.handle, p.email, p.payout_recipient
+           FROM partner_commissions c
+           JOIN partners p ON p.id = c.partner_id
+           WHERE c.status = 'cleared' AND (c.payout_batch_id = '' OR c.payout_batch_id IS NULL)`,
+        )
+        .toArray();
+
+      const byPartner = new Map<string, PayoutCsvRow>();
+      const commIds: string[] = [];
+      let totalCents = 0;
+
+      for (const r of clearedRows) {
+        const pid = String(r.partner_id);
+        if (filterIds && !filterIds.has(pid)) continue;
+        const amt = Number(r.commission_cents) || 0;
+        if (amt <= 0) continue;
+        commIds.push(String(r.id));
+        totalCents += amt;
+        const cur = byPartner.get(pid);
+        if (cur) {
+          cur.amountCents += amt;
+        } else {
+          byPartner.set(pid, {
+            partnerId: pid,
+            displayName: String(r.display_name),
+            handle: String(r.handle ?? ''),
+            email: String(r.email ?? ''),
+            payoutRecipient: String(r.payout_recipient ?? ''),
+            amountCents: amt,
+          });
+        }
+      }
+
+      const rows = Array.from(byPartner.values()).sort((a, b) => b.amountCents - a.amountCents);
+      if (rows.length === 0) {
+        return Response.json({ ok: false, message: 'No cleared commissions are ready to pay out yet.' }, { status: 400 });
+      }
+
+      const batchId = `bat_${generateRandomSlug(10)}`;
+      this.state.storage.sql.exec(
+        `INSERT INTO payout_batches (id, period_label, total_cents, partner_count, rail, status, notes, created_at, paid_at)
+         VALUES (?, ?, ?, ?, ?, 'exported', ?, ?, NULL)`,
+        batchId,
+        periodLabel,
+        totalCents,
+        rows.length,
+        rail,
+        notes,
+        nowIso,
+      );
+      for (const cid of commIds) {
+        this.state.storage.sql.exec(
+          `UPDATE partner_commissions SET payout_batch_id = ?, updated_at = ? WHERE id = ?`,
+          batchId,
+          nowIso,
+          cid,
+        );
+      }
+
+      const csv = buildPayoutCsv(rail, rows, periodLabel);
+      return Response.json({
+        ok: true,
+        batch: {
+          id: batchId,
+          periodLabel,
+          totalCents,
+          partnerCount: rows.length,
+          rail,
+          status: 'exported',
+          notes,
+          createdAt: nowIso,
+          paidAt: null,
+        } satisfies PayoutBatchRecord,
+        rows,
+        csv,
+      }, { status: 201 });
+    }
+
+    if (path.startsWith('/payouts/batches/') && path.endsWith('/csv') && request.method === 'GET') {
+      const batchId = decodeURIComponent(path.slice('/payouts/batches/'.length, -'/csv'.length));
+      const batchRow = this.state.storage.sql
+        .exec(`SELECT * FROM payout_batches WHERE id = ? LIMIT 1`, batchId)
+        .toArray()[0];
+      if (!batchRow) {
+        return Response.json({ ok: false, message: 'Payout batch not found.' }, { status: 404 });
+      }
+      const railParam = url.searchParams.get('rail') || String(batchRow.rail);
+      const rail: PartnerPayoutRail = ['wise', 'mercury_ach', 'paypal'].includes(railParam)
+        ? (railParam as PartnerPayoutRail)
+        : 'wise';
+      const cRows = this.state.storage.sql
+        .exec(
+          `SELECT c.partner_id, SUM(c.commission_cents) AS total_cents, p.display_name, p.handle, p.email, p.payout_recipient
+           FROM partner_commissions c
+           JOIN partners p ON p.id = c.partner_id
+           WHERE c.payout_batch_id = ?
+           GROUP BY c.partner_id`,
+          batchId,
+        )
+        .toArray();
+      const rows: PayoutCsvRow[] = cRows.map((r) => ({
+        partnerId: String(r.partner_id),
+        displayName: String(r.display_name),
+        handle: String(r.handle ?? ''),
+        email: String(r.email ?? ''),
+        payoutRecipient: String(r.payout_recipient ?? ''),
+        amountCents: Number(r.total_cents) || 0,
+      }));
+      const csv = buildPayoutCsv(rail, rows, String(batchRow.period_label));
+      return new Response(csv, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="brel-payout-${rail}-${batchId}.csv"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (path.startsWith('/payouts/batches/') && path.endsWith('/mark-paid') && request.method === 'POST') {
+      const batchId = decodeURIComponent(path.slice('/payouts/batches/'.length, -'/mark-paid'.length));
+      const batchRow = this.state.storage.sql
+        .exec(`SELECT * FROM payout_batches WHERE id = ? LIMIT 1`, batchId)
+        .toArray()[0];
+      if (!batchRow) {
+        return Response.json({ ok: false, message: 'Payout batch not found.' }, { status: 404 });
+      }
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `UPDATE payout_batches SET status = 'paid', paid_at = ? WHERE id = ?`,
+        now,
+        batchId,
+      );
+      this.state.storage.sql.exec(
+        `UPDATE partner_commissions SET status = 'paid', updated_at = ? WHERE payout_batch_id = ? AND status IN ('cleared', 'pending')`,
+        now,
+        batchId,
+      );
+      return Response.json({ ok: true, id: batchId, status: 'paid', paidAt: now });
+    }
+
+    if (path === '/payouts/1099-summary.csv' && request.method === 'GET') {
+      const dash = this.buildPartnersDashboard();
+      const year = Number(url.searchParams.get('year')) || dash.summary.year;
+      const csv = build1099SummaryCsv(
+        year,
+        dash.partners.map((p) => ({
+          displayName: p.displayName,
+          handle: p.handle,
+          country: p.country,
+          email: p.email,
+          payoutMethod: p.payoutMethod,
+          paidYtdCents: p.paidYtdCents,
+        })),
+      );
+      return new Response(csv, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="brel-1099-summary-${year}.csv"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (path.startsWith('/public-partner/') && request.method === 'GET') {
+      const token = decodeURIComponent(path.slice('/public-partner/'.length)).trim();
+      const nowIso = new Date().toISOString();
+      this.promoteClearedCommissions(nowIso);
+      const pRow = this.state.storage.sql
+        .exec(`SELECT * FROM partners WHERE portal_token = ? LIMIT 1`, token)
+        .toArray()[0];
+      if (!pRow) {
+        return Response.json({ ok: false, code: 'NOT_FOUND', message: 'Creator portal not found.' }, { status: 404 });
+      }
+      const partnerId = String(pRow.id);
+      const yearStart = `${new Date(nowIso).getUTCFullYear()}-01-01T00:00:00.000Z`;
+      const linkRow = pRow.link_id
+        ? this.state.storage.sql
+            .exec(`SELECT domain, key, clicks FROM links WHERE id = ? LIMIT 1`, String(pRow.link_id))
+            .toArray()[0]
+        : undefined;
+      const slug = String(linkRow?.key ?? pRow.slug ?? '');
+      const domain = String(linkRow?.domain ?? 'brel.cc');
+      const shortDisplay = `${domain}/${slug}`;
+      const shortUrl = domain.startsWith('localhost') || domain.startsWith('127.0.0.1') ? `http://${domain}/r/${slug}` : `https://${shortDisplay}`;
+
+      const cRows = this.state.storage.sql
+        .exec(
+          `SELECT id, net_amount_cents, commission_cents, status, clears_at, created_at, updated_at
+           FROM partner_commissions WHERE partner_id = ? ORDER BY created_at DESC LIMIT 50`,
+          partnerId,
+        )
+        .toArray();
+      const blockedRow = this.state.storage.sql
+        .exec(
+          `SELECT COUNT(*) AS cnt FROM hijack_flags WHERE partner_id = ? AND resolution IN ('open', 'blocked')`,
+          partnerId,
+        )
+        .toArray()[0];
+
+      let orders = 0;
+      let netSalesCents = 0;
+      let pendingCents = 0;
+      let clearedCents = 0;
+      let paidYtdCents = 0;
+      for (const cr of cRows) {
+        const st = String(cr.status) as PartnerCommissionStatus;
+        const amt = Number(cr.commission_cents) || 0;
+        const net = Number(cr.net_amount_cents) || 0;
+        if (st !== 'voided_refund' && st !== 'held_fraud') {
+          orders += 1;
+          netSalesCents += net;
+        }
+        if (st === 'pending') pendingCents += amt;
+        else if (st === 'cleared') clearedCents += amt;
+        else if (st === 'paid' && String(cr.updated_at || cr.created_at) >= yearStart) {
+          paidYtdCents += amt;
+        }
+      }
+
+      const payload: PublicCreatorPortalPayload = {
+        ok: true,
+        brandName: this.getSetting('shopify_shop_name') || this.getSetting('stripe_account_name') || 'Partner Program',
+        partnerName: String(pRow.display_name),
+        handle: String(pRow.handle ?? ''),
+        shortUrl,
+        shortDisplay,
+        promoCode: String(pRow.promo_code ?? ''),
+        commissionLabel: formatCommissionLabel(
+          pRow.commission_type === 'flat' ? 'flat' : 'percent',
+          Number(pRow.commission_bps) || 0,
+          Number(pRow.commission_flat_cents) || 0,
+        ),
+        holdDays: Number(pRow.hold_days) || 14,
+        status: pRow.status === 'paused' ? 'paused' : 'active',
+        totals: {
+          clicks: Number(linkRow?.clicks) || 0,
+          orders,
+          netSalesCents,
+          pendingCents,
+          clearedCents,
+          paidYtdCents,
+          blockedHijacksCount: Number(blockedRow?.cnt) || 0,
+        },
+        recentCommissions: cRows.slice(0, 20).map((cr) => ({
+          id: String(cr.id),
+          date: String(cr.created_at).slice(0, 10),
+          netAmountCents: Number(cr.net_amount_cents) || 0,
+          commissionCents: Number(cr.commission_cents) || 0,
+          status: String(cr.status) as PartnerCommissionStatus,
+          clearsAt: String(cr.clears_at).slice(0, 10),
+        })),
+      };
+      return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    // ─── BREL V2 STEP 2: AD FEEDBACK, AD SPEND & POST-PURCHASE SURVEY ────────
+    if (path === '/integrations/ad-feedback' && request.method === 'GET') {
+      const { config } = this.getAdFeedbackConfig(request);
+      return Response.json({ ok: true, config });
+    }
+
+    if (path === '/integrations/ad-feedback/secrets' && request.method === 'GET') {
+      const resolved = await this.resolveAdFeedbackSecrets(request);
+      return Response.json({ ok: true, ...resolved });
+    }
+
+    if (path === '/integrations/ad-feedback' && request.method === 'PUT') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const keys = this.resolveEncryptionKeys(request);
+      if (typeof body.metaEnabled === 'boolean') this.setSetting('ad_meta_enabled', body.metaEnabled ? '1' : '0');
+      if (typeof body.metaPixelId === 'string') {
+        const clean = body.metaPixelId.trim().replace(/[^0-9]/g, '');
+        this.setSetting('ad_meta_pixel_id', clean);
+      }
+      if (typeof body.metaIncludeHashedEmail === 'boolean') {
+        this.setSetting('ad_meta_include_hashed_email', body.metaIncludeHashedEmail ? '1' : '0');
+      }
+      if (typeof body.metaAccessToken === 'string' && body.metaAccessToken.trim()) {
+        const tok = body.metaAccessToken.trim();
+        this.setSetting('ad_meta_access_token_enc', await encryptSecret(tok, keys.primary));
+        this.setSetting('ad_meta_access_token_prefix', buildMaskSecret(tok) ?? 'configured');
+      }
+      if (body.clearMetaToken === true) {
+        this.setSetting('ad_meta_access_token_enc', '');
+        this.setSetting('ad_meta_access_token_prefix', '');
+      }
+
+      if (typeof body.googleEnabled === 'boolean') this.setSetting('ad_google_enabled', body.googleEnabled ? '1' : '0');
+      if (typeof body.googleCustomerId === 'string') {
+        this.setSetting('ad_google_customer_id', body.googleCustomerId.trim().slice(0, 32));
+      }
+      if (typeof body.googleConversionActionId === 'string') {
+        this.setSetting('ad_google_conversion_action_id', body.googleConversionActionId.trim().slice(0, 80));
+      }
+      if (typeof body.googleDeveloperToken === 'string' && body.googleDeveloperToken.trim()) {
+        const tok = body.googleDeveloperToken.trim();
+        this.setSetting('ad_google_dev_token_enc', await encryptSecret(tok, keys.primary));
+        this.setSetting('ad_google_dev_token_prefix', buildMaskSecret(tok) ?? 'configured');
+      }
+      if (typeof body.googleAccessToken === 'string' && body.googleAccessToken.trim()) {
+        const tok = body.googleAccessToken.trim();
+        this.setSetting('ad_google_access_token_enc', await encryptSecret(tok, keys.primary));
+        this.setSetting('ad_google_access_token_prefix', buildMaskSecret(tok) ?? 'configured');
+      }
+      if (body.clearGoogleTokens === true) {
+        this.setSetting('ad_google_dev_token_enc', '');
+        this.setSetting('ad_google_dev_token_prefix', '');
+        this.setSetting('ad_google_access_token_enc', '');
+        this.setSetting('ad_google_access_token_prefix', '');
+      }
+
+      const { config } = this.getAdFeedbackConfig(request);
+      return Response.json({ ok: true, config });
+    }
+
+    if (path.startsWith('/sales/') && path.endsWith('/ad-feedback-context') && request.method === 'GET') {
+      const saleId = decodeURIComponent(path.slice('/sales/'.length, -'/ad-feedback-context'.length));
+      const row = this.state.storage.sql
+        .exec(`SELECT id, net_amount_cents, currency, fbclid, gclid, created_at FROM sales_records WHERE id = ? LIMIT 1`, saleId)
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ ok: false }, { status: 404 });
+      }
+      return Response.json({
+        ok: true,
+        sale: {
+          id: String(row.id),
+          netCents: Number(row.net_amount_cents) || 0,
+          currency: String(row.currency || 'usd'),
+          fbclid: String(row.fbclid || ''),
+          gclid: String(row.gclid || ''),
+          createdAt: String(row.created_at || new Date().toISOString()),
+        },
+      });
+    }
+
+    if (path === '/ad-conversion-logs' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const saleId = sanitizeStr(body.saleId, 80) ?? '';
+      const platform = body.platform === 'google' ? 'google' : 'meta';
+      if (saleId) {
+        const existing = this.state.storage.sql
+          .exec(`SELECT id FROM ad_conversion_logs WHERE sale_id = ? AND platform = ? AND status = 'sent' LIMIT 1`, saleId, platform)
+          .toArray()[0];
+        if (existing) {
+          return Response.json({ ok: true, deduped: true });
+        }
+      }
+      const id = `acl_${generateRandomSlug(10)}`;
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `INSERT INTO ad_conversion_logs (
+          id, sale_id, platform, event_id, click_token, value_cents, currency, status, http_status, error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        saleId,
+        platform,
+        sanitizeStr(body.eventId, 120) ?? id,
+        sanitizeStr(body.clickToken, 180) ?? '',
+        Math.max(0, Math.round(Number(body.valueCents) || 0)),
+        (sanitizeStr(body.currency, 8) ?? 'USD').toUpperCase(),
+        ['sent', 'failed', 'skipped'].includes(String(body.status)) ? String(body.status) : 'skipped',
+        Math.round(Number(body.httpStatus) || 0),
+        sanitizeStr(body.errorMessage, 240) ?? '',
+        now,
+      );
+      return Response.json({ ok: true, id });
+    }
+
+    if (path === '/ad-spend' && request.method === 'GET') {
+      const rows = this.state.storage.sql
+        .exec(`SELECT * FROM ad_spend_entries ORDER BY spend_date DESC, created_at DESC LIMIT 200`)
+        .toArray();
+      const entries: AdSpendEntryRecord[] = rows.map((r) => ({
+        id: String(r.id),
+        spendDate: String(r.spend_date),
+        platform: (['meta', 'google', 'tiktok'].includes(String(r.platform)) ? String(r.platform) : 'other') as AdSpendEntryRecord['platform'],
+        campaignName: String(r.campaign_name ?? ''),
+        spendCents: Number(r.spend_cents) || 0,
+        notes: String(r.notes ?? ''),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+      return Response.json({ ok: true, entries });
+    }
+
+    if (path === '/ad-spend' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const spendDate = sanitizeStr(body.spendDate, 16) ?? new Date().toISOString().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(spendDate)) {
+        return Response.json({ ok: false, message: 'Date must be YYYY-MM-DD.' }, { status: 400 });
+      }
+      const platform = ['meta', 'google', 'tiktok'].includes(String(body.platform)) ? String(body.platform) : 'other';
+      const spendCents = Math.round(Number(body.spendCents) || 0);
+      if (spendCents <= 0) {
+        return Response.json({ ok: false, message: 'Spend amount must be greater than $0.' }, { status: 400 });
+      }
+      const campaignName = sanitizeStr(body.campaignName, 120) ?? '';
+      const notes = sanitizeStr(body.notes, 200) ?? '';
+      const id = `spd_${generateRandomSlug(10)}`;
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `INSERT INTO ad_spend_entries (id, spend_date, platform, campaign_name, spend_cents, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        spendDate,
+        platform,
+        campaignName,
+        spendCents,
+        notes,
+        now,
+        now,
+      );
+      return Response.json({
+        ok: true,
+        entry: { id, spendDate, platform, campaignName, spendCents, notes, createdAt: now, updatedAt: now },
+      }, { status: 201 });
+    }
+
+    if (path === '/ad-spend/import-csv' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const csvText = typeof body.csv === 'string' ? body.csv : '';
+      const parsed = parseAdSpendCsv(csvText);
+      const now = new Date().toISOString();
+      for (const row of parsed.rows) {
+        this.state.storage.sql.exec(
+          `INSERT INTO ad_spend_entries (id, spend_date, platform, campaign_name, spend_cents, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `spd_${generateRandomSlug(10)}`,
+          row.spendDate,
+          row.platform,
+          row.campaignName,
+          row.spendCents,
+          row.notes,
+          now,
+          now,
+        );
+      }
+      return Response.json({ ok: true, imported: parsed.rows.length, skipped: parsed.skipped });
+    }
+
+    if (path.startsWith('/ad-spend/') && request.method === 'DELETE') {
+      const id = decodeURIComponent(path.slice('/ad-spend/'.length));
+      this.state.storage.sql.exec(`DELETE FROM ad_spend_entries WHERE id = ?`, id);
+      return Response.json({ ok: true });
+    }
+
+    if (path === '/survey/config' && request.method === 'GET') {
+      const originHint = sanitizeStr(url.searchParams.get('origin'), 160) ?? '';
+      return Response.json({ ok: true, config: this.getSurveyConfig(originHint) });
+    }
+
+    if (path === '/survey/config' && request.method === 'PUT') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      if (typeof body.enabled === 'boolean') this.setSetting('survey_enabled', body.enabled ? '1' : '0');
+      if (typeof body.question === 'string' && body.question.trim()) {
+        this.setSetting('survey_question', body.question.trim().slice(0, 140));
+      }
+      if (Array.isArray(body.choices)) {
+        const clean = body.choices
+          .map((x) => sanitizeStr(x, 60))
+          .filter((x): x is string => Boolean(x))
+          .slice(0, 12);
+        if (clean.length > 0) this.setSetting('survey_choices_json', JSON.stringify(clean));
+      }
+      const originHint = sanitizeStr(url.searchParams.get('origin'), 160) ?? '';
+      return Response.json({ ok: true, config: this.getSurveyConfig(originHint) });
+    }
+
+    if (path === '/survey/summary' && request.method === 'GET') {
+      const rows = this.state.storage.sql
+        .exec(`SELECT * FROM survey_responses ORDER BY created_at DESC LIMIT 500`)
+        .toArray();
+      const counts = new Map<string, number>();
+      for (const r of rows) {
+        const ans = String(r.answer || 'Other');
+        counts.set(ans, (counts.get(ans) || 0) + 1);
+      }
+      const total = rows.length;
+      const breakdown = Array.from(counts.entries())
+        .map(([answer, count]) => ({
+          answer,
+          count,
+          pct: total > 0 ? Number(((count / total) * 100).toFixed(1)) : 0,
+        }))
+        .sort((a, b) => b.count - a.count);
+      const payload: SurveySummaryResponse = {
+        ok: true,
+        totalResponses: total,
+        breakdown,
+        recent: rows.slice(0, 15).map((r) => ({
+          id: String(r.id),
+          answer: String(r.answer),
+          otherText: String(r.other_text ?? ''),
+          landingPath: String(r.landing_path ?? ''),
+          createdAt: String(r.created_at),
+        })),
+      };
+      return Response.json(payload);
+    }
+
+    if (path === '/pixel/survey' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const answer = sanitizeStr(body.answer, 80);
+      if (!answer) {
+        return Response.json({ ok: false, message: 'Survey answer required.' }, { status: 400 });
+      }
+      const id = `srv_${generateRandomSlug(10)}`;
+      const now = new Date().toISOString();
+      this.state.storage.sql.exec(
+        `INSERT INTO survey_responses (id, sale_id, order_id, answer, other_text, landing_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        sanitizeStr(body.saleId, 80) ?? '',
+        sanitizeStr(body.orderId, 80) ?? '',
+        answer,
+        sanitizeStr(body.otherText, 180) ?? '',
+        sanitizeStr(body.landingPath, 180) ?? '',
+        now,
+      );
+      return Response.json({ ok: true, id }, { status: 201 });
     }
 
     if (path === '/registry/clear-workspace' && request.method === 'POST') {
