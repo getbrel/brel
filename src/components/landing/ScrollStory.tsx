@@ -13,20 +13,20 @@ const CHAPTERS: Chapter[] = [
   {
     num: '01',
     label: 'Attribution',
-    title: 'See which creators and ads drove each sale.',
-    body: 'Connect Shopify or Stripe in minutes. Creator links, discount codes, Meta, and Google orders flow into one net-sales view with tax and refunds deducted.',
+    title: 'Follow every subscriber from $0 trial to month twelve.',
+    body: 'Connect a Stripe Restricted Key and add one script tag. Brel tracks custom links, buy.stripe.com Payment Links, $0 trials, and every recurring invoice.paid renewal on pre-tax net revenue.',
   },
   {
     num: '02',
-    label: 'Leak Guard',
-    title: 'Hold leaked codes without blocking real buyers.',
-    body: 'Normal code-only TikTok and podcast buyers pass right through. When an extension grabs a paid-ad or email shopper, or spikes with no clicks, Brel holds the commission for review.',
+    label: 'Protection',
+    title: 'Stop paying partners for clicks your ads already bought.',
+    body: 'Organic YouTube, podcast, and X mentions pass right through even with a code only. Paid Meta or Google sessions with a leaked code, self-referrals, refunds, and disputes pause automatically before payday.',
   },
   {
     num: '03',
-    label: 'Payouts',
-    title: 'Export clean payout files with no markup.',
-    body: 'Once your return window clears, download ready-to-upload CSVs for Wise, PayPal, or bank ACH plus year-end 1099-NEC totals with $0 Brel payout fees.',
+    label: 'Payouts & Tax',
+    title: 'Export payday CSVs without handing over 5% of your payouts.',
+    body: 'Once your 14-day or 30-day refund window clears, export ready-to-upload Wise, PayPal, or bank ACH CSVs plus a 2026 $2,000 1099-NEC summary at $0 Brel payout markup.',
   },
 ];
 
@@ -57,8 +57,8 @@ export function ScrollStory() {
     <section id="story" className="lp-section lp-story-section">
       <div className="lp-container">
         <div className="lp-section-head" data-reveal>
-          <span className="lp-eyebrow">How it works</span>
-          <h2 className="lp-h2">From first click to clean payout.</h2>
+          <span className="lp-eyebrow">How Brel works on Stripe</span>
+          <h2 className="lp-h2">One Stripe connection. Clean numbers from click to payout.</h2>
         </div>
 
         {/* Mobile chapter switcher */}
@@ -106,7 +106,7 @@ export function ScrollStory() {
                 <span className="mono lp-cinema-tag">
                   {CHAPTERS[active]!.num} / 03 · {CHAPTERS[active]!.label}
                 </span>
-                <span className="lp-sample-badge">Sample store data</span>
+                <span className="lp-sample-badge">Sample SaaS data</span>
               </div>
 
               {active === 0 && (
@@ -142,10 +142,10 @@ export function ScrollStory() {
 
                     {/* Source nodes */}
                     {[
-                      { y: 26, title: 'Meta Ad', sub: 'Paid click' },
-                      { y: 84, title: 'Google Ad', sub: 'Search click' },
-                      { y: 142, title: 'Creator Link', sub: 'go.brand.co/maya' },
-                      { y: 200, title: 'Discount Code', sub: 'MAYA15' },
+                      { y: 26, title: 'Partner Links', sub: 'go.yourapp.com/maya' },
+                      { y: 84, title: 'Promo Codes', sub: 'MAYA20 at checkout' },
+                      { y: 142, title: 'Paid Ads', sub: 'Meta, Google, TikTok' },
+                      { y: 200, title: 'AI & Email', sub: 'ChatGPT, Perplexity' },
                     ].map((n) => (
                       <g key={n.title} transform={`translate(10, ${n.y})`}>
                         <rect width="158" height="44" rx="10" fill="rgba(16,36,27,0.92)" stroke="rgba(214,245,227,0.16)" />
@@ -169,10 +169,10 @@ export function ScrollStory() {
                     <g transform="translate(412, 62)">
                       <rect width="160" height="60" rx="12" fill="rgba(16,36,27,0.95)" stroke="rgba(52,211,153,0.34)" />
                       <text x="14" y="23" fill="#9CB3A6" fontSize="10.5" fontFamily="Plus Jakarta Sans, sans-serif">
-                        Creator commission
+                        Net MRR &amp; Renewals
                       </text>
                       <text x="14" y="44" fill="#34D399" fontSize="13.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-                        $15.00 net (15%)
+                        $19.80 (20% net)
                       </text>
                     </g>
 
@@ -190,7 +190,7 @@ export function ScrollStory() {
                   <div className="lp-pipeline-foot">
                     <div className="lp-inline-brand">
                       <BrelMark size={20} />
-                      <span>Read-only order sync · Zero checkout edits</span>
+                      <span>Zero-code Payment Links · Stripe webhooks</span>
                     </div>
                     <span className="lp-mint-inline mono">Tax &amp; refunds deducted</span>
                   </div>
@@ -206,8 +206,8 @@ export function ScrollStory() {
                         <ShieldAlert size={18} />
                       </span>
                       <div>
-                        <strong>Order #8492 flagged</strong>
-                        <span className="mono">Code MAYA15 · $426.00 cart</span>
+                        <strong>Invoice in_1Q9x flagged</strong>
+                        <span className="mono">Code MAYA20 · $149.00 Annual Pro net</span>
                       </div>
                       <span className="lp-amber-pill">
                         {heldDecision === 'hold' ? 'Held' : 'Approved'}
@@ -217,15 +217,15 @@ export function ScrollStory() {
                     <div className="lp-radar-signals">
                       <div className="lp-sig-row">
                         <span>Session source</span>
-                        <strong className="mono warn">Meta Ad click</strong>
+                        <strong className="mono warn">Google Ad click</strong>
                       </div>
                       <div className="lp-sig-row">
                         <span>Maya link click</span>
                         <strong className="mono warn">None in 30 days</strong>
                       </div>
                       <div className="lp-sig-row">
-                        <span>Commission held</span>
-                        <strong className="mono">$64.00</strong>
+                        <span>Commission held (20%)</span>
+                        <strong className="mono">$29.80</strong>
                       </div>
                     </div>
 
@@ -235,7 +235,7 @@ export function ScrollStory() {
                         className={`lp-scene-btn ${heldDecision === 'hold' ? 'primary' : ''}`}
                         onClick={() => setHeldDecision('hold')}
                       >
-                        Keep hold ($64 saved)
+                        Keep hold ($29.80 saved)
                       </button>
                       <button
                         type="button"
@@ -248,8 +248,8 @@ export function ScrollStory() {
                   </div>
 
                   <div className="lp-protected-strip">
-                    <span>Commissions held this month</span>
-                    <strong className="mono">{heldDecision === 'hold' ? '$420.00' : '$356.00'}</strong>
+                    <span>Cleared payout batch</span>
+                    <strong className="mono">{heldDecision === 'hold' ? '$2,140.00' : '$2,169.80'}</strong>
                   </div>
                 </div>
               )}
@@ -262,10 +262,10 @@ export function ScrollStory() {
                         <Wallet size={18} />
                       </span>
                       <div>
-                        <strong>Ready to export · 6 creators</strong>
-                        <span className="mono">After refund hold window cleared</span>
+                        <strong>Ready to export · 3 partners</strong>
+                        <span className="mono">30-day refund hold cleared</span>
                       </div>
-                      <span className="lp-mint-pill mono">Batch #24</span>
+                      <span className="lp-mint-pill mono">Batch #12</span>
                     </div>
 
                     <div className="lp-compare-fees">
@@ -276,8 +276,8 @@ export function ScrollStory() {
                       </div>
                       <div className="lp-fee-box bad">
                         <span>At 5% payout fee</span>
-                        <strong className="mono">$142.00</strong>
-                        <small>On $2,840 batch</small>
+                        <strong className="mono">$107.00</strong>
+                        <small>On $2,140 batch</small>
                       </div>
                     </div>
 
@@ -291,7 +291,7 @@ export function ScrollStory() {
 
                   <div className="lp-protected-strip">
                     <span>Total batch ready</span>
-                    <strong className="mono">$2,840.00</strong>
+                    <strong className="mono">$2,140.00</strong>
                   </div>
                 </div>
               )}

@@ -12,161 +12,127 @@ function handleCardSpotlight(e: MouseEvent<HTMLElement>) {
 }
 
 const REFUND_TIMELINE = [
-  { day: 'Day 1 · Order #8504 ($100 net)', status: '$15.00 pending', tone: 'muted' as const },
-  { day: 'Day 6 · Partial refund (-$40)', status: 'Adjusted to $9.00', tone: 'warn' as const },
-  { day: 'Day 14 · Return window clears', status: '$9.00 ready to pay', tone: 'mint' as const },
+  { day: 'Day 1 · $0 Free Trial (customer.created)', status: 'Lead tied to Maya Chen ($0.00 due)', tone: 'muted' as const },
+  { day: 'Day 15 · Paid Invoice ($99 net, $7.92 tax)', status: '+$19.80 pending (30-day hold)', tone: 'mint' as const },
+  { day: 'Day 22 · Partial refund (-$33.00)', status: 'Adjusted to $13.20 (-$6.60)', tone: 'warn' as const },
 ];
 
 const SETUP_ROWS = [
-  { label: 'Shopify & Stripe order sync', badge: 'Included in Pro', tone: 'mint' as const },
-  { label: 'Discount codes & creator links', badge: 'Included in Pro', tone: 'mint' as const },
-  { label: 'Meta CAPI & Google Ads CSV', badge: 'Studio plan', tone: 'muted' as const },
+  { label: 'Stripe Payment Links (buy.stripe.com)', badge: 'Zero code', tone: 'mint' as const },
+  { label: 'Stripe Checkout & invoice.paid renewals', badge: 'Included in Pro', tone: 'mint' as const },
+  { label: 'Meta CAPI & Google Ads offline CSV', badge: 'Studio plan', tone: 'muted' as const },
 ];
 
 const TAX_PREP_ROWS = [
-  { name: 'Maya Lin', meta: 'US · $3,420 YTD', badge: '1099-NEC', tone: 'mint' as const },
-  { name: 'Devon Brooks', meta: 'US · $1,640 YTD', badge: 'Under $2k', tone: 'muted' as const },
-  { name: 'Sora Takahashi', meta: 'JP · Non-US', badge: 'Non-US', tone: 'muted' as const },
+  { name: 'Maya Chen', meta: 'US · $3,840 YTD', badge: '1099-NEC', tone: 'mint' as const },
+  { name: 'DevWeekly LLC', meta: 'US · $1,420 YTD', badge: 'Under $2k', tone: 'muted' as const },
+  { name: 'Koji Sato', meta: 'JP · Non-US', badge: 'Non-US', tone: 'muted' as const },
 ];
 
+const RATE_OPTIONS = [0.15, 0.2, 0.3] as const;
+
 export function BentoShowcase() {
-  const [platform, setPlatform] = useState<'shopify' | 'stripe'>('shopify');
-  const [payouts, setPayouts] = useState(3000);
-  const [includeLeaks, setIncludeLeaks] = useState(true);
+  const [rate, setRate] = useState<number>(0.2);
+  const [revenue, setRevenue] = useState(14000);
 
   const calc = useMemo(() => {
+    const payouts = Math.round(revenue * rate);
     const brelAnnual = 288;
-    const annualLeaks = includeLeaks ? payouts * 0.05 * 12 : 0;
 
-    const dubPlanMo = payouts <= 2500 ? 90 : payouts <= 15000 ? 300 : 500;
+    const rewardfulMo = revenue <= 7500 ? 49 : revenue <= 15000 ? 99 : 149;
+    const rewardfulAnnual = rewardfulMo * 12;
+
+    const toltSub = revenue <= 10000 ? 69 : revenue <= 20000 ? 99 : 199;
+    const toltAnnual = (toltSub + Math.round(payouts * 0.02)) * 12;
+
+    const dubSub = payouts <= 2500 ? 90 : 300;
     const dubFeePct = payouts > 15000 ? 3 : 5;
-    const dubAnnual = (dubPlanMo + payouts * (dubFeePct / 100)) * 12;
-
-    const collabsAnnual = payouts * 0.029 * 12;
+    const dubAnnual = (dubSub + Math.round(payouts * (dubFeePct / 100))) * 12;
 
     const rows: Array<{ name: string; val: number; tone: 'brel' | 'amber' | 'danger' }> = [
-      { name: 'Brel Pro ($24/mo yr · $0 Brel fee)', val: brelAnnual, tone: 'brel' },
+      { name: 'Brel Pro ($24/mo yr · no cap · $0 fee)', val: brelAnnual, tone: 'brel' },
+      { name: `Rewardful ($${rewardfulMo}/mo${revenue > 30000 ? '+' : ''} cap tier)`, val: rewardfulAnnual, tone: 'amber' },
+      { name: `Tolt ($${toltSub}/mo + 2% payout fee)`, val: toltAnnual, tone: 'amber' },
+      { name: `Dub Partners ($${dubSub}/mo + ${dubFeePct}% fee)`, val: dubAnnual, tone: 'danger' },
     ];
 
-    if (includeLeaks) {
-      rows.push({
-        name: 'Est. leaked codes & missed refunds (5%)',
-        val: annualLeaks,
-        tone: 'amber',
-      });
-    }
-
-    if (platform === 'shopify') {
-      rows.push({ name: 'Shopify Collabs (2.9% payout fee)', val: collabsAnnual, tone: 'amber' });
-      rows.push({ name: `Dub Partners (plan + ${dubFeePct}% payout fee)`, val: dubAnnual, tone: 'danger' });
-    } else {
-      const rewardfulAnnual = (payouts <= 5000 ? 49 : payouts <= 15000 ? 99 : 149) * 12;
-      rows.push({ name: 'Rewardful (plan only, manual CSV)', val: rewardfulAnnual, tone: 'amber' });
-      rows.push({ name: `Dub Partners (plan + ${dubFeePct}% payout fee)`, val: dubAnnual, tone: 'danger' });
-    }
-
     const maxVal = Math.max(...rows.map((r) => r.val), 1000);
-    const savingsLabel =
-      platform === 'shopify'
-        ? includeLeaks
-          ? 'Est. annual savings (Collabs 2.9% + 5% leaks)'
-          : 'Annual fee savings vs. Shopify Collabs (2.9%)'
-        : includeLeaks
-          ? `Est. annual savings (Dub ${dubFeePct}% + 5% leaks)`
-          : `Annual fee savings vs. Dub Partners (${dubFeePct}% fee)`;
-    const savingsVal =
-      platform === 'shopify'
-        ? Math.max(0, collabsAnnual + annualLeaks - brelAnnual)
-        : Math.max(0, dubAnnual + annualLeaks - brelAnnual);
+    const savingsVal = Math.max(0, toltAnnual - brelAnnual);
 
-    return { rows, maxVal, savingsLabel, savingsVal };
-  }, [payouts, platform, includeLeaks]);
+    return { payouts, rows, maxVal, savingsVal };
+  }, [revenue, rate]);
 
   return (
     <section id="calculator" className="lp-obsidian-band">
       <div className="lp-obsidian-glow" aria-hidden="true" />
       <div className="lp-container">
         <div className="lp-section-head lp-dark-head" data-reveal>
-          <span className="lp-eyebrow lp-eyebrow-dark">Built for small brands</span>
-          <h2 className="lp-h2 lp-h2-dark">See what Brel saves every month.</h2>
+          <span className="lp-eyebrow lp-eyebrow-dark">Built for Stripe billing</span>
+          <h2 className="lp-h2 lp-h2-dark">Everything Stripe left out of partner tracking.</h2>
           <p className="lp-sub lp-sub-dark">
-            Stop overpaying on leaked codes, refunded orders, and percentage payout cuts.
+            Flat pricing with no revenue caps, automatic renewal and refund clawbacks, and 0%-fee payout CSVs.
           </p>
         </div>
 
         <div className="lp-bento-grid">
-          {/* Card A: Small-Brand Payout & Leak Calculator (7 cols) */}
+          {/* Card A: Interactive Stripe Affiliate Calculator (7 cols) */}
           <article className="lp-bento-card lp-span-7" onMouseMove={handleCardSpotlight} data-reveal>
             <div className="lp-bento-head">
               <div>
-                <span className="lp-card-kicker">Savings calculator</span>
-                <h3>Flat software beats payout fees</h3>
+                <span className="lp-card-kicker">No revenue caps · 0% payout fee</span>
+                <h3>See what revenue caps and payout fees cost</h3>
               </div>
-              <div className="lp-dark-toggle" role="tablist" aria-label="Store platform">
-                <button
-                  id="calc-tab-shopify"
-                  type="button"
-                  role="tab"
-                  aria-selected={platform === 'shopify'}
-                  className={platform === 'shopify' ? 'active' : ''}
-                  onClick={() => setPlatform('shopify')}
-                >
-                  Shopify
-                </button>
-                <button
-                  id="calc-tab-stripe"
-                  type="button"
-                  role="tab"
-                  aria-selected={platform === 'stripe'}
-                  className={platform === 'stripe' ? 'active' : ''}
-                  onClick={() => setPlatform('stripe')}
-                >
-                  Stripe &amp; SaaS
-                </button>
+              <div className="lp-dark-toggle" role="tablist" aria-label="Commission rate">
+                {RATE_OPTIONS.map((opt) => {
+                  const pct = Math.round(opt * 100);
+                  return (
+                    <button
+                      key={pct}
+                      id={`calc-rate-${pct}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={rate === opt}
+                      className={rate === opt ? 'active' : ''}
+                      onClick={() => setRate(opt)}
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="lp-calc-hero">
               <div>
-                <span className="lp-calc-label">{calc.savingsLabel}</span>
+                <span className="lp-calc-label">Annual savings vs. Tolt (plan + 2% fee)</span>
                 <div id="calc-savings-val" className="lp-calc-big">
                   {fmtUsd(calc.savingsVal)} <span className="lp-calc-unit">/ yr</span>
                 </div>
               </div>
-              <span className="lp-mint-pill mono">At {fmtUsd(payouts)}/mo payouts</span>
+              <span className="lp-mint-pill mono">At {fmtUsd(calc.payouts)}/mo payouts ({Math.round(rate * 100)}%)</span>
             </div>
 
             <div className="lp-slider-box">
               <div className="lp-slider-top">
-                <label htmlFor="lp-payout-slider">Monthly creator payouts</label>
-                <strong className="mono">{fmtUsd(payouts)}/mo</strong>
+                <label htmlFor="lp-payout-slider">Monthly affiliate-driven Stripe revenue</label>
+                <strong className="mono">{fmtUsd(revenue)}/mo</strong>
               </div>
               <input
                 id="lp-payout-slider"
                 className="lp-range"
                 type="range"
-                min={1000}
-                max={20000}
-                step={500}
-                value={payouts}
-                onChange={(e) => setPayouts(Number(e.target.value))}
+                min={2000}
+                max={40000}
+                step={1000}
+                value={revenue}
+                onChange={(e) => setRevenue(Number(e.target.value))}
               />
               <div className="lp-slider-marks mono">
-                <span>$1k</span>
-                <span>$10k</span>
-                <span>$20k/mo</span>
+                <span>$2k</span>
+                <span>$20k</span>
+                <span>$40k/mo</span>
               </div>
             </div>
-
-            <label className="lp-calc-check" htmlFor="calc-include-leaks">
-              <input
-                id="calc-include-leaks"
-                type="checkbox"
-                checked={includeLeaks}
-                onChange={(e) => setIncludeLeaks(e.target.checked)}
-              />
-              <span>Include est. 5% leaked codes &amp; missed refunds</span>
-            </label>
 
             <div className="lp-bars">
               {calc.rows.map((r) => {
@@ -186,25 +152,25 @@ export function BentoShowcase() {
             </div>
 
             <p className="lp-bento-note">
-              0% Brel payout fee. Standard Wise, PayPal, or bank transfer fees still apply.
+              Based on public 2026 pricing (Rewardful shown before optional 3% managed payout fee). Brel Pro is $24/mo billed yearly ($288/yr) or $29/mo monthly. Standard Wise, PayPal, or bank transfer fees apply.
             </p>
           </article>
 
-          {/* Card B: Refund Protection Timeline (5 cols) */}
+          {/* Card B: Recurring & Clawbacks (5 cols) */}
           <article className="lp-bento-card lp-span-5" onMouseMove={handleCardSpotlight} data-reveal>
             <div>
-              <span className="lp-card-kicker">Refund protection</span>
-              <h3>Automatic refund holds before payday</h3>
+              <span className="lp-card-kicker">Recurring &amp; clawbacks</span>
+              <h3>Tracks the trial. Pays on renewal. Claws back refunds.</h3>
               <p className="lp-bento-p">
-                Commissions stay pending during your return window and adjust automatically if an order is partially or fully refunded.
+                Commissions stay pending during your refund window. Partial refunds, full refunds, and Stripe disputes adjust automatically.
               </p>
             </div>
 
-            <div className="lp-timeline" aria-label="Sample refund protection timeline">
+            <div className="lp-timeline" aria-label="Sample Stripe renewal and refund timeline">
               {REFUND_TIMELINE.map((step, idx) => (
                 <div key={step.day} className="lp-timeline-step">
                   <span className={`lp-timeline-dot ${step.tone}`} aria-hidden="true">
-                    {idx === 2 ? <Check size={11} /> : null}
+                    {idx === 1 ? <Check size={11} /> : null}
                   </span>
                   <div className="lp-timeline-copy">
                     <strong>{step.day}</strong>
@@ -217,22 +183,22 @@ export function BentoShowcase() {
             <div className="lp-sync-log" aria-label="Refund rule summary">
               <div className="lp-sync-log-row mono">
                 <span><Check size={12} /> Included in Pro</span>
-                <strong>Pro-rata adjustment</strong>
+                <strong>Pro-rata refunds &amp; disputes</strong>
               </div>
               <div className="lp-sync-log-row muted mono">
-                <span>Default return window</span>
-                <span>14 days (editable)</span>
+                <span>Default hold window</span>
+                <span>30 days (editable)</span>
               </div>
             </div>
           </article>
 
-          {/* Card C: Zero-Edit Store Setup (5 cols) */}
+          {/* Card C: Two-Minute Stripe Setup (5 cols) */}
           <article className="lp-bento-card lp-span-5" onMouseMove={handleCardSpotlight} data-reveal>
             <div>
-              <span className="lp-card-kicker">Store setup</span>
-              <h3>Zero theme edits. Never touches checkout.</h3>
+              <span className="lp-card-kicker">Two-minute Stripe setup</span>
+              <h3>Keep your checkout. Add attribution in minutes.</h3>
               <p className="lp-bento-p">
-                Connect your store with read-only order syncing. Your existing checkout, discounts, and ad pixels keep running untouched.
+                Connect a Stripe Restricted Key and one lightweight script. No checkout rewrites required.
               </p>
             </div>
 
@@ -249,23 +215,23 @@ export function BentoShowcase() {
 
             <div className="lp-sync-log" aria-label="Setup details">
               <div className="lp-sync-log-row muted mono">
-                <span>Theme files edited</span>
+                <span>Checkout rewrites required</span>
                 <span>None</span>
               </div>
               <div className="lp-sync-log-row muted mono">
-                <span>Checkout script bloat</span>
-                <span>None</span>
+                <span>Also supports Shopify stores</span>
+                <span>Built in</span>
               </div>
             </div>
           </article>
 
-          {/* Card D: Creator Portals & 1099-NEC Tax Prep (7 cols) */}
+          {/* Card D: Partner Portals & 2026 1099-NEC Tax Prep (7 cols) */}
           <article className="lp-bento-card lp-span-7" onMouseMove={handleCardSpotlight} data-reveal>
             <div>
-              <span className="lp-card-kicker">Creator portals &amp; 1099s</span>
-              <h3>Stop answering &quot;how many sales did I get?&quot; DMs.</h3>
+              <span className="lp-card-kicker">Portals &amp; tax prep</span>
+              <h3>Live partner portals. Ready for the 2026 $2,000 tax rule.</h3>
               <p className="lp-bento-p">
-                Give every creator a live link showing their orders, return-window balance, and cleared payouts. Export 1099-NEC totals at year end.
+                Give every partner a read-only balance link with zero customer PII exposed, and pull a year-end 1099-NEC CSV in one click.
               </p>
             </div>
 
@@ -273,13 +239,13 @@ export function BentoShowcase() {
               <div className="lp-portal-mock">
                 <div className="lp-portal-bar mono">
                   <span>getbrel.com/p/maya</span>
-                  <span className="lp-zero-pii">Creator view</span>
+                  <span className="lp-zero-pii">Partner view</span>
                 </div>
-                <div className="lp-portal-amt mono">$920.00</div>
-                <div className="lp-portal-sub">$210.00 in 14-day return hold</div>
+                <div className="lp-portal-amt mono">$984.00</div>
+                <div className="lp-portal-sub">$138.60 in 30-day refund hold</div>
                 <div className="lp-portal-rows">
-                  <div><span>Code</span><strong className="mono">MAYA15</strong></div>
-                  <div><span>Orders</span><strong className="mono">64</strong></div>
+                  <div><span>Code</span><strong className="mono">MAYA20</strong></div>
+                  <div><span>Paid</span><strong className="mono">42</strong></div>
                   <div><span>Status</span><strong className="mono lp-status-active">Active</strong></div>
                 </div>
               </div>

@@ -4,22 +4,22 @@ import { CheckCircle2, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react';
 type StageView = 'channels' | 'hijack' | 'payouts';
 
 const CHANNEL_ROWS = [
-  { name: 'Meta Ads', tag: 'Meta Paid', clicks: '4,120', orders: '148 orders', net: '$16,240', accent: '#10B981' },
-  { name: 'Maya Lin', tag: 'Code MAYA15', clicks: '980', orders: '64 orders', net: '$6,820', accent: '#34D399' },
-  { name: 'Google Search', tag: 'Google Paid', clicks: '1,640', orders: '52 orders', net: '$5,480', accent: '#0F5132' },
-  { name: 'Devon Brooks', tag: 'Creator Link', clicks: '540', orders: '28 orders', net: '$2,940', accent: '#6EE7B7' },
+  { name: 'Maya Chen', tag: 'Code MAYA20', clicks: '640', invoices: '42 invoices', net: '$4,920', accent: '#10B981' },
+  { name: 'DevWeekly', tag: 'Partner Link', clicks: '485', invoices: '31 invoices', net: '$3,640', accent: '#34D399' },
+  { name: 'Koji Sato', tag: 'Code KOJI15', clicks: '295', invoices: '19 invoices', net: '$2,140', accent: '#0F5132' },
+  { name: 'Paid Ads', tag: 'Meta & Google', clicks: '1,180', invoices: '56 invoices', net: '$6,580', accent: '#6EE7B7' },
 ];
 
 const HIJACK_ROWS = [
-  { code: 'MAYA15', order: '#8492', reason: 'Paid Meta ad + Honey popup', saved: '$64.00', status: 'Held' },
-  { code: 'KAI10', order: '#8478', reason: 'Self-referral detected', saved: '$42.50', status: 'Blocked' },
-  { code: 'ELLA20', order: '#8451', reason: 'Refunded after 6 days', saved: '$38.00', status: 'Reversed' },
+  { code: 'MAYA20', ref: 'in_1Q9x', reason: 'Paid Google click + leaked promo code', saved: '$29.80', status: 'Held' },
+  { code: 'KOJI15', ref: 'in_1Q9y', reason: 'Self-referral matches partner account', saved: '$19.80', status: 'Blocked' },
+  { code: 'DEVWEEKLY', ref: 'ch_3Q9z', reason: 'Stripe refund on day 9 of 30-day hold', saved: '$58.00', status: 'Reversed' },
 ];
 
 const PAYOUT_ROWS = [
-  { name: 'Maya Lin', rail: 'Wise CSV', orders: 42, tax: '1099-NEC ready', amt: '$920.00' },
-  { name: 'Devon Brooks', rail: 'Bank ACH', orders: 14, tax: 'Under $2,000', amt: '$620.00' },
-  { name: 'Sora Takahashi', rail: 'PayPal CSV', orders: 19, tax: 'Non-US (no 1099)', amt: '$480.00' },
+  { name: 'Maya Chen', rail: 'Wise CSV', detail: '42 paid (29 renewals)', tax: '1099-NEC ready', amt: '$984.00' },
+  { name: 'DevWeekly LLC', rail: 'Bank ACH CSV', detail: '31 paid (21 renewals)', tax: 'Under $2,000', amt: '$728.00' },
+  { name: 'Koji Sato', rail: 'PayPal CSV', detail: '19 paid (12 renewals)', tax: 'Non-US (no 1099)', amt: '$428.00' },
 ];
 
 export function HeroStage() {
@@ -31,16 +31,16 @@ export function HeroStage() {
       <div className="lp-float-chip lp-float-left" aria-hidden="true">
         <span className="lp-live-dot" />
         <div>
-          <span className="lp-chip-kicker">Refund reversed · #8451</span>
-          <strong className="mono">-$38.00 auto-adjusted</strong>
+          <span className="lp-chip-kicker">Renewal synced · invoice.paid</span>
+          <strong className="mono">+$19.80 to Maya Chen</strong>
         </div>
       </div>
 
       <div className="lp-float-chip lp-float-right" aria-hidden="true">
         <ShieldCheck size={16} className="lp-chip-icon" />
         <div>
-          <span className="lp-chip-kicker">Hijack held · MAYA15</span>
-          <strong className="mono">$64.00 paused</strong>
+          <span className="lp-chip-kicker">Hijack held · MAYA20</span>
+          <strong className="mono">$29.80 paused</strong>
         </div>
       </div>
 
@@ -61,7 +61,7 @@ export function HeroStage() {
               className={`lp-stage-tab ${view === 'channels' ? 'active' : ''}`}
               onClick={() => setView('channels')}
             >
-              All Channels
+              MRR &amp; Channels
             </button>
             <button
               id="hero-tab-hijack"
@@ -81,7 +81,7 @@ export function HeroStage() {
               className={`lp-stage-tab ${view === 'payouts' ? 'active' : ''}`}
               onClick={() => setView('payouts')}
             >
-              Creator Payouts
+              Partner Payouts
             </button>
           </div>
         </div>
@@ -91,31 +91,31 @@ export function HeroStage() {
             <div key="channels" className="lp-scene-fade">
               <div className="lp-kpi-grid">
                 <div className="lp-kpi">
-                  <span className="lp-kpi-label">Creator &amp; Ad Sales</span>
-                  <strong className="lp-kpi-val mono">$31,480</strong>
-                  <span className="lp-kpi-delta pos">+18% vs last 30d</span>
+                  <span className="lp-kpi-label">Net Stripe Sales</span>
+                  <strong className="lp-kpi-val mono">$17,280</strong>
+                  <span className="lp-kpi-delta pos">Tax &amp; refunds stripped</span>
                 </div>
                 <div className="lp-kpi accent">
-                  <span className="lp-kpi-label">Leaks Held</span>
-                  <strong className="lp-kpi-val mono">$420</strong>
-                  <span className="lp-kpi-delta pos">4 flags reviewed</span>
+                  <span className="lp-kpi-label">Free Trials ($0)</span>
+                  <strong className="lp-kpi-val mono">220</strong>
+                  <span className="lp-kpi-delta pos">2,600 tracked clicks</span>
                 </div>
                 <div className="lp-kpi">
-                  <span className="lp-kpi-label">Refunds Reversed</span>
-                  <strong className="lp-kpi-val mono">$185</strong>
-                  <span className="lp-kpi-delta">Deducted before payday</span>
+                  <span className="lp-kpi-label">Paid Invoices</span>
+                  <strong className="lp-kpi-val mono">148</strong>
+                  <span className="lp-kpi-delta">Checkouts + renewals</span>
                 </div>
                 <div className="lp-kpi">
-                  <span className="lp-kpi-label">Payout Markup</span>
-                  <strong className="lp-kpi-val mono">$0</strong>
-                  <span className="lp-kpi-delta">Wise · PayPal · ACH</span>
+                  <span className="lp-kpi-label">Partner Payouts</span>
+                  <strong className="lp-kpi-val mono">$2,140</strong>
+                  <span className="lp-kpi-delta">20% on $10,700 net</span>
                 </div>
               </div>
 
               <div className="lp-chart-ledger">
                 <div className="lp-chart-panel">
                   <div className="lp-chart-head">
-                    <span>Net sales · Last 30 days</span>
+                    <span>Net Stripe revenue · Last 30 days</span>
                     <span className="lp-legend">
                       <i className="lp-leg-solid" /> Current
                       <i className="lp-leg-dash" /> Prior
@@ -180,7 +180,7 @@ export function HeroStage() {
                       </div>
                       <div className="lp-ledger-val mono">
                         <strong>{row.net}</strong>
-                        <small>{row.orders}</small>
+                        <small>{row.invoices}</small>
                       </div>
                     </div>
                   ))}
@@ -197,23 +197,23 @@ export function HeroStage() {
                     <ShieldAlert size={18} />
                   </span>
                   <div>
-                    <strong>Coupon leak held before payday</strong>
-                    <span>Normal code-only buyers pass through. Paid-ad hijacks and refunds pause automatically.</span>
+                    <strong>Hijack &amp; refund holds before payday</strong>
+                    <span>Organic YouTube and podcast codes pass through. Paid-ad hijacks, self-referrals, and refunds pause automatically.</span>
                   </div>
                 </div>
                 <div className="lp-alert-total">
-                  <span>Held this month</span>
-                  <strong className="mono">$420.00</strong>
+                  <span>Protected this month</span>
+                  <strong className="mono">$107.60</strong>
                 </div>
               </div>
 
               <div className="lp-hijack-list">
                 {HIJACK_ROWS.map((item) => (
-                  <div key={item.order} className="lp-hijack-row">
+                  <div key={item.ref} className="lp-hijack-row">
                     <div>
                       <div className="lp-hijack-top">
                         <code className="lp-code-chip mono">{item.code}</code>
-                        <span className="mono lp-muted-sm">Order {item.order}</span>
+                        <span className="mono lp-muted-sm">{item.ref}</span>
                       </div>
                       <p>{item.reason}</p>
                     </div>
@@ -235,8 +235,8 @@ export function HeroStage() {
                     <Wallet size={18} />
                   </span>
                   <div>
-                    <strong>Friday batch · 6 creators cleared</strong>
-                    <span>Export ready-to-upload Wise, PayPal, or ACH CSV after refund holds clear.</span>
+                    <strong>Monthly batch · 3 partners cleared</strong>
+                    <span>Export ready-to-upload Wise, PayPal, or bank ACH CSV after refund holds clear.</span>
                   </div>
                 </div>
                 <div className="lp-payout-pills">
@@ -253,7 +253,7 @@ export function HeroStage() {
                         <strong>{row.name}</strong>
                         <span className="lp-ghost-pill">{row.rail}</span>
                       </div>
-                      <p className="mono">{row.orders} net orders · {row.tax}</p>
+                      <p className="mono">{row.detail} · {row.tax}</p>
                     </div>
                     <div className="lp-hijack-right">
                       <strong className="mono">{row.amt}</strong>
@@ -269,8 +269,8 @@ export function HeroStage() {
         </div>
 
         <div className="lp-stage-foot">
-          <span>Sample store data</span>
-          <span className="mono">Connect Shopify or Stripe in 2 minutes</span>
+          <span>Sample SaaS workspace</span>
+          <span className="mono">Connect Stripe in 2 minutes</span>
         </div>
       </div>
     </div>

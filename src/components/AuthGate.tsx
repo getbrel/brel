@@ -49,13 +49,13 @@ interface AuthGateProps {
 }
 
 const INTEGRATIONS = [
-  'Shopify',
-  'Stripe',
-  'Meta Ads',
+  'Stripe Checkout',
+  'Stripe Billing',
+  'Payment Links',
+  'Meta CAPI',
   'Google Ads',
-  'Wise CSV',
-  'PayPal CSV',
-  'Klaviyo & Email',
+  'Wise & PayPal CSV',
+  'Shopify',
 ];
 
 export function AuthGate({
@@ -507,7 +507,7 @@ export function AuthGate({
                     className="input"
                     type="email"
                     required
-                    placeholder="you@yourstore.com"
+                    placeholder="founder@yourapp.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     autoComplete="email"
@@ -625,17 +625,17 @@ export function AuthGate({
           <div className="lp-container lp-hero-inner">
             <div className="lp-hero-badge">
               <span className="lp-live-dot" />
-              <span>For Shopify &amp; Stripe brands</span>
+              <span>Affiliate tracking for Stripe</span>
             </div>
 
             <h1 className="lp-hero-title">
-              Creator tracking &amp; payouts.
+              Stripe affiliate tracking
               <br />
-              <em>Stop paying for leaked codes.</em>
+              <em>with zero revenue caps.</em>
             </h1>
 
             <p className="lp-hero-sub">
-              Track creator links and discount codes, pause Honey coupon hijacks and refunded orders automatically, and export payouts with no markup.
+              Track trials, Stripe renewals, promo codes, and ad clicks. Flat $24/mo pricing with unlimited partner revenue and 0% Brel payout fees.
             </p>
 
             <form className="lp-hero-cta-pill" onSubmit={handleHeroQuickStart}>
@@ -643,7 +643,7 @@ export function AuthGate({
                 id="hero-email-input"
                 type="email"
                 aria-label="Work email"
-                placeholder="you@yourstore.com"
+                placeholder="founder@yourapp.com"
                 value={heroEmail}
                 onChange={(e) => setHeroEmail(e.target.value)}
               />
@@ -660,7 +660,7 @@ export function AuthGate({
 
           {/* Native integration strip */}
           <div className="lp-container lp-integrations" aria-label="Supported integrations">
-            <span className="lp-int-label mono">Connects cleanly with</span>
+            <span className="lp-int-label mono">Connects with</span>
             <div className="lp-int-list">
               {INTEGRATIONS.map((item) => (
                 <span key={item} className="lp-int-item">
@@ -682,9 +682,9 @@ export function AuthGate({
           <div className="lp-container">
             <div className="lp-pricing-head" data-reveal>
               <div>
-                <span className="lp-eyebrow">Simple pricing</span>
-                <h2 className="lp-h2">Flat monthly plans. Zero payout cut.</h2>
-                <p className="lp-sub">Pick a flat plan. No percentage cut on creator payouts.</p>
+                <span className="lp-eyebrow">Pricing</span>
+                <h2 className="lp-h2">Flat pricing. Zero revenue caps.</h2>
+                <p className="lp-sub">Unlimited affiliates, unlimited partner revenue, and 0% Brel payout fees on every plan.</p>
               </div>
 
               <div className="lp-cycle-toggle" role="tablist" aria-label="Billing cycle">
@@ -725,13 +725,13 @@ export function AuthGate({
                     {billingCycle === 'yearly' ? '/mo billed yearly ($288/yr)' : '/mo billed monthly'}
                   </small>
                 </div>
-                <p className="lp-price-desc">For growing stores paying creators and running ads.</p>
+                <p className="lp-price-desc">For SaaS apps, AI tools, paid communities, and digital products running affiliates on Stripe.</p>
                 <ul className="lp-price-features">
-                  <li><Check size={15} /> 1 store · 1 custom brand domain</li>
-                  <li><Check size={15} /> 25,000 clicks/mo · unlimited creators &amp; orders</li>
-                  <li><Check size={15} /> Hijack holds, refund reversals &amp; post-tax commissions</li>
-                  <li><Check size={15} /> Wise, PayPal &amp; ACH payout CSVs + 2026 1099 CSV</li>
-                  <li><Check size={15} /> Live creator portals &amp; shareable campaign links</li>
+                  <li><Check size={15} /> 1 workspace · 1 custom brand domain</li>
+                  <li><Check size={15} /> 25,000 clicks/mo · unlimited affiliates &amp; revenue</li>
+                  <li><Check size={15} /> Stripe Checkout, Payment Links, $0 trials &amp; renewals</li>
+                  <li><Check size={15} /> Hijack Guard holds, refund &amp; dispute clawbacks</li>
+                  <li><Check size={15} /> Live partner portals + Wise, PayPal, ACH &amp; 1099 CSVs</li>
                 </ul>
                 <button
                   type="button"
@@ -755,13 +755,13 @@ export function AuthGate({
                     {billingCycle === 'yearly' ? '/mo billed yearly ($780/yr)' : '/mo billed monthly'}
                   </small>
                 </div>
-                <p className="lp-price-desc">For higher-traffic stores and Meta &amp; Google ad sync.</p>
+                <p className="lp-price-desc">For Stripe businesses running paid Meta and Google ads alongside their partner program.</p>
                 <ul className="lp-price-features">
-                  <li><Check size={15} /> 1 store · up to 5 custom brand domains</li>
-                  <li><Check size={15} /> 250,000 clicks/mo · unlimited creators &amp; orders</li>
+                  <li><Check size={15} /> 1 workspace · up to 5 custom brand domains</li>
+                  <li><Check size={15} /> 250,000 clicks/mo · unlimited affiliates &amp; revenue</li>
                   <li><Check size={15} /> Everything in Pro</li>
-                  <li><Check size={15} /> Meta Conversions API &amp; Google Ads offline CSV</li>
-                  <li><Check size={15} /> Priority email support</li>
+                  <li><Check size={15} /> Server-side Meta Conversions API for Stripe purchases</li>
+                  <li><Check size={15} /> Refund-adjusted Google Ads CSV + priority support</li>
                 </ul>
                 <button
                   type="button"
@@ -775,11 +775,11 @@ export function AuthGate({
 
             <div className="lp-honesty-strip" data-reveal>
               <div className="lp-honesty-row">
-                <span>Spikes never pause tracking or add surprise fees.</span>
+                <span>No affiliate revenue caps. Spikes never pause tracking.</span>
                 <span className="lp-dot-sep" aria-hidden="true">·</span>
                 <span>14-day trial ($0 today, card required, cancel in 1 click).</span>
               </div>
-              <a href="mailto:support@getbrel.com?subject=Brel%20Multi-Store%20Pricing">Running multiple client stores? Ask about multi-store pricing</a>
+              <a href="mailto:support@getbrel.com?subject=Brel%20Multi-Workspace%20Pricing">Running multiple products or client accounts? Ask about multi-workspace pricing</a>
             </div>
           </div>
         </section>
@@ -788,16 +788,16 @@ export function AuthGate({
         <section id="start" className="lp-closing-section">
           <div className="lp-container lp-closing-grid">
             <div className="lp-closing-copy" data-reveal>
-              <span className="lp-eyebrow">Get started</span>
+              <span className="lp-eyebrow">Start tracking</span>
               <h2 className="lp-h2 lp-closing-h2">
-                Ditch the creator payout spreadsheet.
+                Keep your Stripe revenue. Skip the platform rake.
               </h2>
               <p className="lp-sub">
-                Connect your store in minutes, catch leaked codes before payday, and pay creators without a percentage cut.
+                Connect Stripe in two minutes and track every trial, renewal, promo code, and ad click.
               </p>
               <ul className="lp-closing-checks">
-                <li><Check size={15} /> Zero theme or checkout edits</li>
-                <li><Check size={15} /> 14-day free trial ($0 today, cancel in 1 click)</li>
+                <li><Check size={15} /> Works with Stripe Checkout, Billing, and Payment Links</li>
+                <li><Check size={15} /> Unlimited affiliates and partner revenue · 0% Brel payout fee</li>
                 <li><Check size={15} /> Built in Ontario, Canada · support@getbrel.com</li>
               </ul>
             </div>
@@ -833,7 +833,6 @@ export function AuthGate({
           <nav className="lp-footer-links" aria-label="Footer">
             <a href="/terms">Terms</a>
             <a href="/privacy">Privacy</a>
-            <a href="/help/shopify">Shopify Guide</a>
             <a href="mailto:support@getbrel.com">support@getbrel.com</a>
           </nav>
         </div>
