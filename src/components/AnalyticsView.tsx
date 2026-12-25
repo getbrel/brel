@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bookmark, Download, Mail, Plus, X } from 'lucide-react';
+import { aggregateChannels } from '../analytics/direct.js';
 import {
   createSavedView,
   deleteSavedView,
@@ -82,6 +83,7 @@ interface AnalyticsViewProps {
   initialInspectSlug?: string | null;
   onConsumedInspectSlug?: () => void;
   onOpenDigestSettings?: () => void;
+  onOpenCampaigns?: (tab: 'direct' | 'links' | 'library') => void;
   hasActiveDomain?: boolean;
   loading: boolean;
   showWalkthroughBanner?: boolean;
@@ -169,8 +171,9 @@ export function AnalyticsView({
   initialInspectSlug,
   onConsumedInspectSlug,
   onOpenDigestSettings,
+  onOpenCampaigns,
   hasActiveDomain = false,
-  loading: _loading,
+  loading,
   showWalkthroughBanner,
   walkthroughCompleted,
   onOpenWalkthrough,
@@ -180,7 +183,6 @@ export function AnalyticsView({
   onReload,
   onToast,
 }: AnalyticsViewProps) {
-  void _loading;
   const [metric, setMetric] = useState<MetricTab>('sales');
   const [compareEnabled, setCompareEnabled] = useState(true);
   const [totals, setTotals] = useState<OverviewTotals>({ clicks: 0, leads: 0, sales: 0, saleAmountCents: 0 });
@@ -535,6 +537,22 @@ export function AnalyticsView({
     });
   }
 
+  const channelRows = useMemo(() => {
+    const msMap: Record<Exclude<IntervalKey, 'all'>, number> = {
+      '1h': 3600_000,
+      '24h': 86_400_000,
+      '7d': 7 * 86_400_000,
+      '30d': 30 * 86_400_000,
+      '90d': 90 * 86_400_000,
+    };
+    const iv = filters.interval;
+    const scopedEvents =
+      iv === 'all'
+        ? events
+        : events.filter((ev) => Date.parse(ev.timestamp) >= Date.now() - msMap[iv]);
+    return aggregateChannels(scopedEvents, links);
+  }, [events, links, filters.interval]);
+
   return (
     <div>
       <div className="page-header">
@@ -542,7 +560,8 @@ export function AnalyticsView({
           <div className="eyebrow">
             {greeting} · {filters.interval === 'all' ? 'All time' : `Last ${filters.interval}`}
           </div>
-          <h1 className="page-title">Sales Overview</h1>
+          <h1 className="page-title">Home</h1>
+          <p className="page-subtitle">Open the app. Know what made money.</p>
         </div>
         <div className="page-header-actions">
           <select
@@ -771,7 +790,13 @@ export function AnalyticsView({
             {kpis.map((k) => (
               <div key={k.key} className="kpi-card" id={`kpi-${k.key}`}>
                 <span className="kpi-label">{k.label}</span>
-                <span className="kpi-val">{k.value}</span>
+                <span className="kpi-val">
+                  {loading && datasetVersion === 0 ? (
+                    <span style={{ color: 'var(--ink-muted)' }}>…</span>
+                  ) : (
+                    k.value
+                  )}
+                </span>
                 <span className="kpi-sub">
                   {k.delta && (
                     <span className={`delta delta-${k.delta.tone}`} title={compareLabel}>
@@ -814,6 +839,94 @@ export function AnalyticsView({
               )}
             </section>
           )}
+
+          {/* All Channels (Direct Ad Links + Creators & Short Links + AI) */}
+          <section className="surface-card v2-table-card" id="all-channels-card" style={{ marginBottom: 16 }}>
+            <div className="v2-channels-head">
+              <div>
+                <strong style={{ fontSize: 15, display: 'block' }}>All Channels</strong>
+                <span className="v2-subline">Paid ads, creators, email, and AI visits after taxes and refunds</span>
+              </div>
+              {onOpenCampaigns && (
+                <button
+                  id="view-direct-links-btn"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onOpenCampaigns('direct')}
+                >
+                  View direct ad links
+                </button>
+              )}
+            </div>
+
+            <table className="v2-ledger-table">
+              <thead>
+                <tr>
+                  <th>Channel</th>
+                  <th>How It Was Caught</th>
+                  <th className="num">Clicks</th>
+                  <th className="num">Buy Rate</th>
+                  <th className="num">Net Sales</th>
+                </tr>
+              </thead>
+              <tbody>
+                {channelRows.map((ch) => (
+                  <tr
+                    key={ch.key}
+                    className={onOpenCampaigns ? 'v2-clickable-row' : undefined}
+                    onClick={() => onOpenCampaigns?.(ch.isDirect ? 'direct' : 'links')}
+                  >
+                    <td>
+                      <strong>{ch.label}</strong>
+                    </td>
+                    <td>
+                      <span className={`v2-source-pill ${ch.adPlatform === 'ai' ? 'neutral' : ''}`}>
+                        {ch.howCaught}
+                      </span>
+                    </td>
+                    <td className="num mono">{ch.clicks.toLocaleString()}</td>
+                    <td className="num mono">{formatPct(ch.buyRate)}</td>
+                    <td className="num mono">
+                      <strong>{formatCurrency(ch.netCents)}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="v2-mobile-cards">
+              {channelRows.map((ch) => (
+                <button
+                  key={ch.key}
+                  type="button"
+                  className="v2-mobile-card"
+                  onClick={() => onOpenCampaigns?.(ch.isDirect ? 'direct' : 'links')}
+                >
+                  <div className="v2-mobile-card-top">
+                    <div style={{ textAlign: 'left' }}>
+                      <strong style={{ display: 'block', fontSize: 14 }}>{ch.label}</strong>
+                      <span className="v2-subline">{ch.howCaught}</span>
+                    </div>
+                    <span className="v2-source-pill">{ch.isDirect ? 'Direct' : 'Short link'}</span>
+                  </div>
+                  <div className="v2-mobile-metrics mono">
+                    <div>
+                      <span>Clicks</span>
+                      {ch.clicks.toLocaleString()}
+                    </div>
+                    <div>
+                      <span>Buy Rate</span>
+                      {formatPct(ch.buyRate)}
+                    </div>
+                    <div>
+                      <span>Net Sales</span>
+                      <strong>{formatCurrency(ch.netCents)}</strong>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
 
           {/* Trend chart with prior-period comparison overlay + mobile touch scrub */}
           <TrendChart

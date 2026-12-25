@@ -30,6 +30,7 @@ import { decryptSecret, encryptSecret, isCurrentSecretVersion } from './auth-cry
 import { handleAuthStoreRequest } from './auth-store.js';
 import { isProductionEnv } from './cf-access.js';
 import { computeDigestPreview, type DigestEventRow } from './digest.js';
+import { classifyDirectVisit } from './direct-attribution.js';
 import { isReservedPlatformHost, normalizeHostname } from './registry.js';
 
 export interface BrelEnv extends BaseWorkerEnv {
@@ -563,7 +564,22 @@ export class LinkWorkspaceDO {
     this.ensureColumn('links', 'cost_cents', 'INTEGER');
     this.ensureColumn('folders', 'cost_cents', 'INTEGER');
     this.ensureColumn('events', 'variant_index', 'INTEGER');
+    this.ensureColumn('events', 'attribution_source', "TEXT NOT NULL DEFAULT 'shortlink'");
+    this.ensureColumn('events', 'ad_platform', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'click_token_type', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'fbclid', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'gclid', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'ttclid', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'landing_path', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'referrer_host', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'utm_content', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('events', 'utm_term', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('sales_records', 'variant_index', 'INTEGER');
+    this.ensureColumn('sales_records', 'ad_platform', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('sales_records', 'fbclid', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('sales_records', 'gclid', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('sales_records', 'ttclid', "TEXT NOT NULL DEFAULT ''");
+    this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_events_attr_src ON events(attribution_source)`);
     this.state.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS saved_views (
         id TEXT PRIMARY KEY,
@@ -784,12 +800,22 @@ export class LinkWorkspaceDO {
     return 90;
   }
 
+  private ensureSitePixelToken(): string {
+    let token = this.getSetting('site_pixel_token');
+    if (!token) {
+      token = `site_${generateRandomSlug(20)}`;
+      this.setSetting('site_pixel_token', token);
+    }
+    return token;
+  }
+
   private getStripeConfig(): StripeIntegrationConfig {
     let token = this.getSetting('stripe_webhook_token');
     if (!token) {
       token = `whk_${generateRandomSlug(24)}`;
       this.setSetting('stripe_webhook_token', token);
     }
+    const sitePixelToken = this.ensureSitePixelToken();
     const storedEncSecret = this.getSetting('stripe_webhook_secret_enc');
     const legacyPlainSecret = this.getSetting('stripe_webhook_secret');
     const secretPrefixSetting = this.getSetting('stripe_webhook_secret_prefix');
@@ -811,6 +837,8 @@ export class LinkWorkspaceDO {
       cookieDays: this.getCookieDays(),
       cookieDomain: this.getSetting('cookie_domain'),
       scriptUrl: '/s/analytics.js',
+      sitePixelToken,
+      sitePixelUrl: `/api/pixel/site/${sitePixelToken}`,
     };
   }
 
@@ -1017,6 +1045,196 @@ export class LinkWorkspaceDO {
     return this.rowToCustomer(created);
   }
 
+  private buildVirtualDirectLink(ev: Record<string, unknown>): LinkRow {
+    const now = String(ev.timestamp ?? new Date().toISOString());
+    return {
+      id: String(ev.link_id),
+      domain: 'direct',
+      key: String(ev.slug),
+      url: String(ev.url || ''),
+      title: String(ev.utm_campaign || ev.slug),
+      description: null,
+      image: null,
+      proxy: 0,
+      rewrite: 0,
+      do_index: 0,
+      archived: 0,
+      track_conversion: 1,
+      password_hash: null,
+      expires_at: null,
+      expired_url: null,
+      ios: null,
+      android: null,
+      geo_json: '{}',
+      test_variants_json: '[]',
+      qr_style_json: '{}',
+      ab_winner_index: null,
+      ab_started_at: null,
+      ab_ended_at: null,
+      utm_source: ev.utm_source ? String(ev.utm_source) : null,
+      utm_medium: ev.utm_medium ? String(ev.utm_medium) : null,
+      utm_campaign: ev.utm_campaign ? String(ev.utm_campaign) : null,
+      utm_term: ev.utm_term ? String(ev.utm_term) : null,
+      utm_content: ev.utm_content ? String(ev.utm_content) : null,
+      promo_code: null,
+      comments: null,
+      folder_id: null,
+      cost_cents: null,
+      clicks: 0,
+      leads: 0,
+      sales: 0,
+      sale_amount_cents: 0,
+      last_clicked: now,
+      created_at: now,
+      updated_at: now,
+    };
+  }
+
+  private resolveLinkOrDirectTarget(
+    linkId: string,
+    clickId?: string,
+  ): { link: LinkRow; isDirect: boolean } | null {
+    if (linkId && !linkId.startsWith('dir_')) {
+      const link = this.state.storage.sql
+        .exec(`SELECT * FROM links WHERE id = ?`, linkId)
+        .toArray()[0] as LinkRow | undefined;
+      if (link) return { link, isDirect: false };
+    }
+    if (clickId) {
+      const clickEv = this.state.storage.sql
+        .exec(
+          `SELECT link_id, slug, url, timestamp, utm_source, utm_medium, utm_campaign, utm_term, utm_content, attribution_source
+           FROM events WHERE (click_id = ? OR id = ?) AND attribution_source LIKE 'direct_%'
+           ORDER BY timestamp DESC LIMIT 1`,
+          clickId,
+          clickId,
+        )
+        .toArray()[0];
+      if (clickEv) {
+        return { link: this.buildVirtualDirectLink(clickEv), isDirect: true };
+      }
+    }
+    if (linkId && linkId.startsWith('dir_')) {
+      const directEv = this.state.storage.sql
+        .exec(
+          `SELECT link_id, slug, url, timestamp, utm_source, utm_medium, utm_campaign, utm_term, utm_content, attribution_source
+           FROM events WHERE link_id = ? AND attribution_source LIKE 'direct_%'
+           ORDER BY timestamp DESC LIMIT 1`,
+          linkId,
+        )
+        .toArray()[0];
+      if (directEv) {
+        return { link: this.buildVirtualDirectLink(directEv), isDirect: true };
+      }
+    }
+    return null;
+  }
+
+  private recordDirectVisit(
+    request: Request,
+    body: Record<string, unknown>,
+  ): { ok: true; handled: true; recorded: boolean; deduplicated?: boolean; clickId?: string; slug?: string; adPlatform?: string; attributionSource?: string } {
+    const direct = classifyDirectVisit({
+      url: body.url,
+      referer: body.referer ?? request.headers.get('Referer') ?? '',
+      utmSource: body.utmSource,
+      utmMedium: body.utmMedium,
+      utmCampaign: body.utmCampaign,
+      utmContent: body.utmContent,
+      utmTerm: body.utmTerm,
+      fbclid: body.fbclid,
+      gclid: body.gclid,
+      ttclid: body.ttclid,
+    });
+    if (!direct) {
+      return { ok: true, handled: true, recorded: false };
+    }
+
+    const rawClickId = sanitizeStr(body.clickId, 80);
+    const clickId = rawClickId && /^[a-zA-Z0-9_-]{4,80}$/.test(rawClickId)
+      ? rawClickId
+      : `dir_${generateRandomSlug(14)}`;
+
+    const existing = this.state.storage.sql
+      .exec(`SELECT id FROM events WHERE click_id = ? AND event_type = 'click' LIMIT 1`, clickId)
+      .toArray()[0];
+    if (existing) {
+      return {
+        ok: true,
+        handled: true,
+        recorded: false,
+        deduplicated: true,
+        clickId,
+        slug: direct.channelSlug,
+        adPlatform: direct.adPlatform,
+        attributionSource: direct.attributionSource,
+      };
+    }
+
+    const edge = readEdgeGeo(request);
+    const rawUa = request.headers.get('User-Agent');
+    const ua = rawUa ? parseUserAgent(rawUa) : null;
+    const hasClientUa = Boolean(
+      ua &&
+        ((ua.browser !== 'CLI' && ua.browser !== 'Other') ||
+          ua.os !== 'Other' ||
+          edge.deviceOverride ||
+          edge.osOverride),
+    );
+    const now = new Date().toISOString();
+    const eventId = `evt_${generateRandomSlug(10)}`;
+
+    this.state.storage.sql.exec(
+      `INSERT INTO events (
+        id, event_type, link_id, slug, url, timestamp, country, region, city, continent,
+        device, browser, os, referer, referer_url, qr, utm_source, utm_medium, utm_campaign,
+        utm_content, utm_term, attribution_source, ad_platform, click_token_type,
+        fbclid, gclid, ttclid, landing_path, referrer_host,
+        colo, latency_ms, route_reason, customer_id, event_name, sale_amount_cents, click_id
+      ) VALUES (?, 'click', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '', '', 0, ?)`,
+      eventId,
+      direct.linkId,
+      direct.channelSlug,
+      direct.landingUrl,
+      now,
+      edge.country || '',
+      edge.region || '',
+      edge.city || '',
+      edge.continent || '',
+      hasClientUa ? (edge.deviceOverride ?? ua!.device) : '',
+      hasClientUa ? ua!.browser : '',
+      hasClientUa ? (edge.osOverride ?? ua!.os) : '',
+      direct.referrerHost || direct.adPlatform,
+      sanitizeStr(body.referer, 300) ?? '',
+      direct.utmSource,
+      direct.utmMedium,
+      direct.utmCampaign,
+      direct.utmContent,
+      direct.utmTerm,
+      direct.attributionSource,
+      direct.adPlatform,
+      direct.clickTokenType,
+      direct.fbclid,
+      direct.gclid,
+      direct.ttclid,
+      direct.landingPath,
+      direct.referrerHost,
+      edge.colo || '',
+      direct.attributionSource,
+      clickId,
+    );
+
+    return {
+      ok: true,
+      handled: true,
+      recorded: true,
+      clickId,
+      slug: direct.channelSlug,
+      adPlatform: direct.adPlatform,
+      attributionSource: direct.attributionSource,
+    };
+  }
+
   private resolveAttribution(hints: {
     customerExternalId?: string | null;
     stripeCustomerId?: string | null;
@@ -1027,6 +1245,7 @@ export class LinkWorkspaceDO {
     linkId?: string | null;
   }): {
     link: LinkRow;
+    isDirect: boolean;
     clickId: string;
     customerRecord: CustomerAttributionRecord | null;
     attributionSource: string;
@@ -1036,13 +1255,16 @@ export class LinkWorkspaceDO {
     if (hints.customerExternalId) {
       const cust = this.findCustomerRow({ externalId: hints.customerExternalId });
       if (cust) {
-        const link = this.state.storage.sql.exec(`SELECT * FROM links WHERE id = ?`, String(cust.link_id)).toArray()[0] as LinkRow | undefined;
-        if (link) {
+        const resolved = this.resolveLinkOrDirectTarget(String(cust.link_id), String(cust.click_id || hints.clickId || ''));
+        if (resolved) {
           return {
-            link,
+            link: resolved.link,
+            isDirect: resolved.isDirect,
             clickId: String(cust.click_id || hints.clickId || ''),
             customerRecord: this.rowToCustomer(cust),
-            attributionSource: 'customer_identity',
+            attributionSource: String(cust.attribution_source || 'customer_identity').startsWith('direct_')
+              ? String(cust.attribution_source)
+              : 'customer_identity',
             matchedPromoCode: cust.promo_code ? String(cust.promo_code) : null,
           };
         }
@@ -1053,13 +1275,16 @@ export class LinkWorkspaceDO {
     if (hints.stripeCustomerId) {
       const cust = this.findCustomerRow({ stripeCustomerId: hints.stripeCustomerId });
       if (cust) {
-        const link = this.state.storage.sql.exec(`SELECT * FROM links WHERE id = ?`, String(cust.link_id)).toArray()[0] as LinkRow | undefined;
-        if (link) {
+        const resolved = this.resolveLinkOrDirectTarget(String(cust.link_id), String(cust.click_id || hints.clickId || ''));
+        if (resolved) {
           return {
-            link,
+            link: resolved.link,
+            isDirect: resolved.isDirect,
             clickId: String(cust.click_id || hints.clickId || ''),
             customerRecord: this.rowToCustomer(cust),
-            attributionSource: 'customer_identity',
+            attributionSource: String(cust.attribution_source || 'customer_identity').startsWith('direct_')
+              ? String(cust.attribution_source)
+              : 'customer_identity',
             matchedPromoCode: cust.promo_code ? String(cust.promo_code) : null,
           };
         }
@@ -1070,19 +1295,22 @@ export class LinkWorkspaceDO {
     if (hints.clickId) {
       const clickEv = this.state.storage.sql
         .exec(
-          `SELECT link_id, click_id, id FROM events WHERE click_id = ? OR id = ? ORDER BY timestamp DESC LIMIT 1`,
+          `SELECT link_id, click_id, id, slug, url, timestamp, utm_source, utm_medium, utm_campaign, utm_term, utm_content, attribution_source
+           FROM events WHERE click_id = ? OR id = ? ORDER BY timestamp DESC LIMIT 1`,
           hints.clickId,
           hints.clickId,
         )
         .toArray()[0];
       if (clickEv) {
-        const link = this.state.storage.sql.exec(`SELECT * FROM links WHERE id = ?`, String(clickEv.link_id)).toArray()[0] as LinkRow | undefined;
-        if (link) {
+        const resolved = this.resolveLinkOrDirectTarget(String(clickEv.link_id), String(clickEv.click_id || hints.clickId));
+        if (resolved) {
+          const evAttr = String(clickEv.attribution_source || '');
           return {
-            link,
+            link: resolved.link,
+            isDirect: resolved.isDirect,
             clickId: String(clickEv.click_id || hints.clickId),
             customerRecord: null,
-            attributionSource: 'click_cookie',
+            attributionSource: resolved.isDirect && evAttr.startsWith('direct_') ? evAttr : 'click_cookie',
             matchedPromoCode: null,
           };
         }
@@ -1099,6 +1327,7 @@ export class LinkWorkspaceDO {
       if (link) {
         return {
           link,
+          isDirect: false,
           clickId: hints.clickId ?? '',
           customerRecord: null,
           attributionSource: 'promo_code',
@@ -1111,13 +1340,16 @@ export class LinkWorkspaceDO {
     if (hints.email) {
       const cust = this.findCustomerRow({ email: hints.email });
       if (cust) {
-        const link = this.state.storage.sql.exec(`SELECT * FROM links WHERE id = ?`, String(cust.link_id)).toArray()[0] as LinkRow | undefined;
-        if (link) {
+        const resolved = this.resolveLinkOrDirectTarget(String(cust.link_id), String(cust.click_id || hints.clickId || ''));
+        if (resolved) {
           return {
-            link,
+            link: resolved.link,
+            isDirect: resolved.isDirect,
             clickId: String(cust.click_id || hints.clickId || ''),
             customerRecord: this.rowToCustomer(cust),
-            attributionSource: 'customer_email',
+            attributionSource: String(cust.attribution_source || 'customer_email').startsWith('direct_')
+              ? String(cust.attribution_source)
+              : 'customer_email',
             matchedPromoCode: cust.promo_code ? String(cust.promo_code) : null,
           };
         }
@@ -1126,13 +1358,14 @@ export class LinkWorkspaceDO {
 
     // 6. Explicit linkId or slug fallback
     if (hints.linkId) {
-      const link = this.state.storage.sql.exec(`SELECT * FROM links WHERE id = ?`, hints.linkId).toArray()[0] as LinkRow | undefined;
-      if (link) {
+      const resolved = this.resolveLinkOrDirectTarget(hints.linkId, hints.clickId ?? undefined);
+      if (resolved) {
         return {
-          link,
+          link: resolved.link,
+          isDirect: resolved.isDirect,
           clickId: hints.clickId ?? '',
           customerRecord: null,
-          attributionSource: hints.clickId ? 'click_cookie' : 'direct',
+          attributionSource: resolved.isDirect ? 'direct_utm' : hints.clickId ? 'click_cookie' : 'direct',
           matchedPromoCode: null,
         };
       }
@@ -1144,6 +1377,7 @@ export class LinkWorkspaceDO {
         if (link) {
           return {
             link,
+            isDirect: false,
             clickId: hints.clickId ?? '',
             customerRecord: null,
             attributionSource: hints.clickId ? 'click_cookie' : 'direct',
@@ -1159,6 +1393,7 @@ export class LinkWorkspaceDO {
   private recordLeadOrSale(params: {
     eventType: 'lead' | 'sale';
     link: LinkRow;
+    isDirect?: boolean;
     clickId: string;
     customerExternalId?: string | null;
     stripeCustomerId?: string | null;
@@ -1225,10 +1460,28 @@ export class LinkWorkspaceDO {
       os: string;
       colo: string;
     } | null = null;
+    let inheritedDirect: {
+      utmSource: string;
+      utmMedium: string;
+      utmCampaign: string;
+      utmContent: string;
+      utmTerm: string;
+      attributionSource: string;
+      adPlatform: string;
+      clickTokenType: string;
+      fbclid: string;
+      gclid: string;
+      ttclid: string;
+      landingPath: string;
+      referrerHost: string;
+    } | null = null;
     if (resolvedClickId) {
       const clickRow = this.state.storage.sql
         .exec(
-          `SELECT variant_index, country, region, city, continent, device, browser, os, colo
+          `SELECT variant_index, country, region, city, continent, device, browser, os, colo,
+                  utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+                  attribution_source, ad_platform, click_token_type, fbclid, gclid, ttclid,
+                  landing_path, referrer_host
            FROM events WHERE click_id = ? AND event_type = 'click' ORDER BY timestamp DESC LIMIT 1`,
           resolvedClickId,
         )
@@ -1250,16 +1503,42 @@ export class LinkWorkspaceDO {
           os: String(clickRow.os ?? ''),
           colo: String(clickRow.colo ?? ''),
         };
+        inheritedDirect = {
+          utmSource: String(clickRow.utm_source ?? ''),
+          utmMedium: String(clickRow.utm_medium ?? ''),
+          utmCampaign: String(clickRow.utm_campaign ?? ''),
+          utmContent: String(clickRow.utm_content ?? ''),
+          utmTerm: String(clickRow.utm_term ?? ''),
+          attributionSource: String(clickRow.attribution_source ?? ''),
+          adPlatform: String(clickRow.ad_platform ?? ''),
+          clickTokenType: String(clickRow.click_token_type ?? ''),
+          fbclid: String(clickRow.fbclid ?? ''),
+          gclid: String(clickRow.gclid ?? ''),
+          ttclid: String(clickRow.ttclid ?? ''),
+          landingPath: String(clickRow.landing_path ?? ''),
+          referrerHost: String(clickRow.referrer_host ?? ''),
+        };
       }
     }
+    const isDirect = Boolean(params.isDirect ?? params.link.id.startsWith('dir_'));
+    const finalAttrSource =
+      isDirect && inheritedDirect?.attributionSource?.startsWith('direct_')
+        ? inheritedDirect.attributionSource
+        : isDirect && params.attributionSource.startsWith('direct_')
+          ? params.attributionSource
+          : inheritedDirect?.attributionSource?.startsWith('direct_')
+            ? inheritedDirect.attributionSource
+            : params.attributionSource;
 
     this.state.storage.sql.exec(
       `INSERT INTO events (
         id, event_type, link_id, slug, url, timestamp, country, region, city, continent,
         device, browser, os, referer, referer_url, qr, utm_source, utm_medium, utm_campaign,
+        utm_content, utm_term, attribution_source, ad_platform, click_token_type,
+        fbclid, gclid, ttclid, landing_path, referrer_host,
         colo, latency_ms, route_reason, customer_id, event_name, sale_amount_cents,
         click_id, invoice_id, payment_processor, sale_status, currency, tax_cents, metadata_json, variant_index
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       eventId,
       params.eventType,
       params.link.id,
@@ -1273,12 +1552,22 @@ export class LinkWorkspaceDO {
       clickGeo?.device || params.device || '',
       clickGeo?.browser || params.browser || '',
       clickGeo?.os || params.os || '',
-      params.referer ?? (processor === 'stripe' ? 'stripe.com' : 'api-webhook'),
-      params.link.utm_source ?? '',
-      params.link.utm_medium ?? '',
-      params.link.utm_campaign ?? '',
+      inheritedDirect?.referrerHost || params.referer || (processor === 'stripe' ? 'stripe.com' : 'api-webhook'),
+      inheritedDirect?.utmSource || params.link.utm_source || '',
+      inheritedDirect?.utmMedium || params.link.utm_medium || '',
+      inheritedDirect?.utmCampaign || params.link.utm_campaign || '',
+      inheritedDirect?.utmContent || params.link.utm_content || '',
+      inheritedDirect?.utmTerm || params.link.utm_term || '',
+      finalAttrSource || 'shortlink',
+      inheritedDirect?.adPlatform || '',
+      inheritedDirect?.clickTokenType || '',
+      inheritedDirect?.fbclid || '',
+      inheritedDirect?.gclid || '',
+      inheritedDirect?.ttclid || '',
+      inheritedDirect?.landingPath || '',
+      inheritedDirect?.referrerHost || '',
       clickGeo?.colo || params.colo || '',
-      params.routeReason ?? params.attributionSource,
+      params.routeReason ?? finalAttrSource,
       customerDisplayId,
       params.eventName,
       params.eventType === 'sale' ? params.netCents : 0,
@@ -1301,8 +1590,9 @@ export class LinkWorkspaceDO {
           invoice_id, charge_id, payment_intent_id, checkout_session_id,
           payment_processor, shopify_order_id, currency,
           gross_amount_cents, tax_cents, net_amount_cents, refunded_cents, effective_cents,
-          status, attribution_source, metadata_json, variant_index, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'paid', ?, ?, ?, ?, ?)`,
+          status, attribution_source, ad_platform, fbclid, gclid, ttclid,
+          metadata_json, variant_index, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         saleRecordId,
         eventId,
         params.link.id,
@@ -1321,7 +1611,11 @@ export class LinkWorkspaceDO {
         params.taxCents,
         params.netCents,
         params.netCents,
-        params.attributionSource,
+        finalAttrSource,
+        inheritedDirect?.adPlatform || '',
+        inheritedDirect?.fbclid || '',
+        inheritedDirect?.gclid || '',
+        inheritedDirect?.ttclid || '',
         metaJson,
         variantIndex,
         now,
@@ -1329,7 +1623,9 @@ export class LinkWorkspaceDO {
       );
     }
 
-    this.recalculateLinkConversionTotals(params.link.id);
+    if (!isDirect) {
+      this.recalculateLinkConversionTotals(params.link.id);
+    }
     return { eventId, saleRecordId, customer };
   }
 
@@ -3483,10 +3779,29 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       return Response.json({ ok: true, imported, skipped, unattributed });
     }
 
+    if (path === '/pixel/site' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      return Response.json(this.recordDirectVisit(request, body));
+    }
+
     if (path === '/pixel/shopify' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const eventType = sanitizeStr(body.eventType, 40) ?? 'page_viewed';
       if (eventType === 'page_viewed') {
+        const rawClick = sanitizeStr(body.clickId, 80) ?? '';
+        const shouldRecordDirect =
+          body.isDirect === true ||
+          !rawClick ||
+          rawClick.startsWith('dir_') ||
+          !this.state.storage.sql
+            .exec(`SELECT 1 FROM events WHERE click_id = ? LIMIT 1`, rawClick)
+            .toArray()[0];
+        if (shouldRecordDirect) {
+          const directRes = this.recordDirectVisit(request, body);
+          if (directRes.recorded || directRes.deduplicated) {
+            return Response.json({ ...directRes, eventType });
+          }
+        }
         return Response.json({ ok: true, handled: true, recorded: false, eventType });
       }
 
@@ -3813,6 +4128,13 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         utmSource: String(r.utm_source),
         utmMedium: String(r.utm_medium),
         utmCampaign: String(r.utm_campaign),
+        utmContent: r.utm_content ? String(r.utm_content) : undefined,
+        utmTerm: r.utm_term ? String(r.utm_term) : undefined,
+        attributionSource: r.attribution_source ? String(r.attribution_source) : undefined,
+        adPlatform: r.ad_platform ? String(r.ad_platform) : undefined,
+        clickTokenType: r.click_token_type ? String(r.click_token_type) : undefined,
+        landingPath: r.landing_path ? String(r.landing_path) : undefined,
+        referrerHost: r.referrer_host ? String(r.referrer_host) : undefined,
         colo: String(r.colo),
         latencyMs: Number(r.latency_ms) || 1,
         routeReason: String(r.route_reason),
@@ -3837,7 +4159,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           `SELECT id, event_id, link_id, slug, customer_id, click_id, invoice_id,
                   payment_processor, shopify_order_id, currency, gross_amount_cents,
                   tax_cents, net_amount_cents, refunded_cents, effective_cents,
-                  status, attribution_source, created_at, updated_at
+                  status, attribution_source, ad_platform, created_at, updated_at
            FROM sales_records ORDER BY created_at DESC LIMIT ?`,
           limit,
         )
@@ -3896,6 +4218,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           effectiveCents: Number(r.effective_cents) || 0,
           status: String(r.status) as SaleStatus,
           attributionSource: String(r.attribution_source ?? ''),
+          adPlatform: r.ad_platform ? String(r.ad_platform) : undefined,
           buyerOrderNumber: orderNum,
           isRepeatBuyer: orderNum >= 2,
           createdAt: String(r.created_at),

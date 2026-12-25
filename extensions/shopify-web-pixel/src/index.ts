@@ -1,9 +1,56 @@
 import { register } from '@shopify/web-pixels-extension';
 
 const CLICK_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+const DIRECT_PARAMS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'fbclid',
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'ttclid',
+  'msclkid',
+];
+const AI_HOSTS = [
+  'chatgpt.com',
+  'chat.openai.com',
+  'perplexity.ai',
+  'claude.ai',
+  'copilot.microsoft.com',
+  'gemini.google.com',
+];
 
 function validClickId(raw: unknown): string | null {
   return typeof raw === 'string' && CLICK_ID_RE.test(raw.trim()) ? raw.trim() : null;
+}
+
+function generateDirectId(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+    return 'dir_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return 'dir_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function hasAiReferrer(rawRef: string): boolean {
+  if (!rawRef) return false;
+  try {
+    const host = new URL(rawRef).hostname.toLowerCase().replace(/^www\./, '');
+    return AI_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+function hasDirectSignal(pageUrl: URL, referer: string): boolean {
+  for (const key of DIRECT_PARAMS) {
+    if (pageUrl.searchParams.get(key)) return true;
+  }
+  return hasAiReferrer(referer);
 }
 
 register(({ analytics, browser, settings }) => {
@@ -35,6 +82,7 @@ register(({ analytics, browser, settings }) => {
   analytics.subscribe('page_viewed', async (event) => {
     try {
       const pageUrl = new URL(event.context.document.location.href);
+      const referer = String(event.context.document.referrer || '');
       const paramId = validClickId(pageUrl.searchParams.get('brel_id'));
       if (paramId) {
         await browser.cookie.set(
@@ -44,6 +92,22 @@ register(({ analytics, browser, settings }) => {
           eventType: 'page_viewed',
           clickId: paramId,
           url: pageUrl.href,
+          referer,
+        });
+        return;
+      }
+
+      if (hasDirectSignal(pageUrl, referer)) {
+        const directId = generateDirectId();
+        await browser.cookie.set(
+          `brel_id=${directId}; path=/; max-age=${maxAgeSeconds}; SameSite=Lax`,
+        );
+        postPixelEvent({
+          eventType: 'page_viewed',
+          isDirect: true,
+          clickId: directId,
+          url: pageUrl.href,
+          referer,
         });
       }
     } catch {

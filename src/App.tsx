@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Blocks, Bot, Globe, Link2, Plus, TrendingUp } from 'lucide-react';
+import { Home, Megaphone, PlugZap, Plus, Users } from 'lucide-react';
 import {
   fetchAgentKeys,
   fetchBillingStatus,
@@ -30,18 +30,16 @@ import {
 } from './api.js';
 import { AccountMenu, type AccountTab } from './components/AccountMenu.js';
 import { AccountSheet } from './components/AccountSheet.js';
-import { AgentsMcpView } from './components/AgentsMcpView.js';
 import { AnalyticsView } from './components/AnalyticsView.js';
 import { AuthGate } from './components/AuthGate.js';
 import { BillingView } from './components/BillingView.js';
 import { BrelWordmark } from './components/BrelMark.js';
+import { CampaignsHubView, type CampaignsSubTab } from './components/CampaignsHubView.js';
 import { CommandPalette } from './components/CommandPalette.js';
-import { ConversionsView } from './components/ConversionsView.js';
-import { DomainsView } from './components/DomainsView.js';
+import { ConnectionsView, type ConnectionsSubTab } from './components/ConnectionsView.js';
 import { LinkBuilderModal } from './components/LinkBuilderModal.js';
-import { LinksView } from './components/LinksView.js';
-import { LibraryView } from './components/ManageViews.js';
 import { MfaGate } from './components/MfaGate.js';
+import { PartnersView } from './components/PartnersView.js';
 import { PublicSponsorReportView } from './components/PublicSponsorReportView.js';
 import { SetupWalkthroughModal } from './components/SetupWalkthroughModal.js';
 import { Sidebar, type NavPage } from './components/Sidebar.js';
@@ -81,7 +79,7 @@ function AuthenticatedApp() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [initialAuthError, setInitialAuthError] = useState<string | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [activePage, setActivePage] = useState<NavPage>('engagement');
+  const [activePage, setActivePage] = useState<NavPage>('home');
   const [analyticsTab, setAnalyticsTab] = useState<'overview' | 'activity'>('overview');
 
   const [links, setLinks] = useState<ShortLinkRecord[]>([]);
@@ -107,7 +105,8 @@ function AuthenticatedApp() {
   const [accountTab, setAccountTab] = useState<AccountTab | null>(null);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [stepUpRequest, setStepUpRequest] = useState<StepUpRequest | null>(null);
-  const [extensionsTab, setExtensionsTab] = useState<'overview' | 'stripe' | 'shopify'>('overview');
+  const [connectionsTab, setConnectionsTab] = useState<ConnectionsSubTab>('overview');
+  const [campaignsTab, setCampaignsTab] = useState<CampaignsSubTab>('direct');
   const [shopifyError, setShopifyError] = useState<{ message: string; ref?: string } | null>(null);
   const [walkthroughDismissed, setWalkthroughDismissed] = useState(() => {
     try {
@@ -151,6 +150,11 @@ function AuthenticatedApp() {
         fetchSales(2000).catch(() => []),
         fetchSavedViews().catch(() => []),
       ]);
+      try {
+        await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
+      } catch {
+        // Fallback engine uses cached arrays if DuckDB fails to load.
+      }
       setLinks(lnks);
       setDomains(domRes.domains);
       setCnameTarget(domRes.cnameTarget);
@@ -162,7 +166,6 @@ function AuthenticatedApp() {
       setEvents(evts);
       setSales(sls);
       setSavedViews(svws);
-      await duckDbEngine.loadDataset(evts, lnks, sls, flds, tgs);
       setDatasetVersion((v) => v + 1);
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -209,7 +212,7 @@ function AuthenticatedApp() {
       setFilters((prev) => ({ ...prev, interval: intervalParam as AnalyticsFilters['interval'] }));
     }
     if (inspectParam) {
-      setActivePage('engagement');
+      setActivePage('home');
       setAnalyticsTab('overview');
       setInitialInspectSlug(inspectParam.replace(/^\/+/, ''));
     }
@@ -221,22 +224,40 @@ function AuthenticatedApp() {
       setInitialAuthError(authErr);
       window.history.replaceState({}, '', '/');
     }
-    if (tab === 'conversions') {
-      setActivePage('conversions');
+    if (tab === 'conversions' || tab === 'connections' || tab === 'shopify' || tab === 'stripe') {
+      setActivePage('connections');
+      if (tab === 'shopify' || shopifyOk === 'connected' || shopifyErr) {
+        setConnectionsTab('shopify');
+      } else if (tab === 'stripe') {
+        setConnectionsTab('stripe');
+      }
       if (shopifyOk === 'connected') {
         setShopifyError(null);
-        setExtensionsTab('shopify');
         showToast('Shopify store connected!');
         window.history.replaceState({}, '', '/');
       } else if (shopifyErr) {
         setShopifyError({ message: shopifyErr, ref: params.get('shopify_ref') || undefined });
-        setExtensionsTab('shopify');
         window.history.replaceState({}, '', '/');
       }
     } else if (tab === 'billing') {
       setActivePage('billing');
     } else if (tab === 'domains') {
-      setActivePage('domains');
+      setActivePage('connections');
+      setConnectionsTab('domains');
+    } else if (tab === 'agents' || tab === 'agent') {
+      setActivePage('connections');
+      setConnectionsTab('agent');
+    } else if (tab === 'links') {
+      setActivePage('campaigns');
+      setCampaignsTab('links');
+    } else if (tab === 'library') {
+      setActivePage('campaigns');
+      setCampaignsTab('library');
+    } else if (tab === 'campaigns') {
+      setActivePage('campaigns');
+      setCampaignsTab('direct');
+    } else if (tab === 'partners') {
+      setActivePage('partners');
     }
 
     void checkAuth();
@@ -350,17 +371,20 @@ function AuthenticatedApp() {
     setWalkthroughCompleted(true);
     setWalkthroughDismissed(true);
     setWalkthroughOpen(false);
-    setActivePage('engagement');
+    setActivePage('home');
     setAnalyticsTab('overview');
     try {
       window.localStorage.setItem('brel_walkthrough_done', '1');
       window.localStorage.setItem('brel_walkthrough_dismissed', '1');
     } catch {}
-    showToast("You're all set — sales tracking is live!");
+    showToast("You're all set. Sales tracking is live.");
   }
 
   const activeDefaultDomain =
     domains.find((d) => d.status === 'active' && d.isDefault)?.hostname ?? null;
+  const partnerCount = links.filter(
+    (l) => Boolean((l.promoCode && l.promoCode.trim()) || (l.costCents !== null && l.costCents > 0)),
+  ).length;
 
   return (
     <div className="app-layout">
@@ -396,7 +420,7 @@ function AuthenticatedApp() {
         activePage={activePage}
         onSelectPage={(page) => {
           setActivePage(page);
-          if (page === 'engagement') setAnalyticsTab('overview');
+          if (page === 'home') setAnalyticsTab('overview');
         }}
         user={user}
         authMode={authMode}
@@ -406,53 +430,12 @@ function AuthenticatedApp() {
         onLogout={() => void handleLogout()}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         linkCount={links.length}
+        partnerCount={partnerCount}
       />
 
       <main className="main-pane">
         <div className="main-surface">
-          {activePage === 'links' && (
-            <LinksView
-              links={links}
-              tags={tags}
-              folders={folders}
-              defaultDomain={activeDefaultDomain}
-              shortHost={shortHost}
-              displayShortHost={displayShortHost}
-              userName={user.name}
-              loading={loading}
-              onRefresh={loadWorkspaceData}
-              onCreateLink={() => {
-                setEditingLink(null);
-                setBuilderOpen(true);
-              }}
-              onEditLink={(link) => {
-                setEditingLink(link);
-                setBuilderOpen(true);
-              }}
-              onInspectLinkAnalytics={(slug) => {
-                setFilters((prev) => ({ ...prev, slug }));
-                setAnalyticsTab('overview');
-                setActivePage('engagement');
-              }}
-              onOpenCollections={() => setActivePage('library')}
-              onToast={showToast}
-            />
-          )}
-
-          {activePage === 'domains' && (
-            <DomainsView
-              domains={domains}
-              cnameTarget={cnameTarget}
-              plan={billing?.plan ?? 'free'}
-              domainLimit={billing?.domainLimit ?? 0}
-              onOpenBilling={() => setActivePage('billing')}
-              onRequireStepUp={requestStepUp}
-              onReload={loadWorkspaceData}
-              onToast={showToast}
-            />
-          )}
-
-          {activePage === 'engagement' && (
+          {activePage === 'home' && (
             <AnalyticsView
               userName={user.name}
               filters={filters}
@@ -470,13 +453,20 @@ function AuthenticatedApp() {
               initialInspectSlug={initialInspectSlug}
               onConsumedInspectSlug={() => setInitialInspectSlug(null)}
               onOpenDigestSettings={() => setAccountTab('settings')}
+              onOpenCampaigns={(tab) => {
+                setCampaignsTab(tab);
+                setActivePage('campaigns');
+              }}
               hasActiveDomain={Boolean(activeDefaultDomain)}
               loading={loading}
               showWalkthroughBanner={!walkthroughDismissed}
               walkthroughCompleted={walkthroughCompleted}
               onOpenWalkthrough={() => setWalkthroughOpen(true)}
               onDismissWalkthrough={dismissWalkthrough}
-              onOpenDomains={() => setActivePage('domains')}
+              onOpenDomains={() => {
+                setConnectionsTab('domains');
+                setActivePage('connections');
+              }}
               onCreateLink={() => {
                 setEditingLink(null);
                 setBuilderOpen(true);
@@ -486,25 +476,81 @@ function AuthenticatedApp() {
             />
           )}
 
-          {activePage === 'agents' && (
-            <AgentsMcpView
-              authMode={authMode}
-              agentKeys={agentKeys}
+          {activePage === 'partners' && (
+            <PartnersView
               links={links}
-              onRequireStepUp={requestStepUp}
-              onReload={loadWorkspaceData}
+              defaultDomain={activeDefaultDomain}
+              shortHost={shortHost}
+              displayShortHost={displayShortHost}
+              userName={user.name}
+              onCreateLink={() => {
+                setEditingLink(null);
+                setBuilderOpen(true);
+              }}
+              onEditLink={(link) => {
+                setEditingLink(link);
+                setBuilderOpen(true);
+              }}
+              onInspectSlug={(slug) => {
+                setFilters((prev) => ({ ...prev, slug }));
+                setAnalyticsTab('overview');
+                setActivePage('home');
+              }}
               onToast={showToast}
             />
           )}
 
-          {activePage === 'conversions' && (
-            <ConversionsView
+          {activePage === 'campaigns' && (
+            <CampaignsHubView
+              activeTab={campaignsTab}
+              onChangeTab={setCampaignsTab}
+              events={events}
               links={links}
-              activeTab={extensionsTab}
-              onChangeTab={setExtensionsTab}
+              tags={tags}
+              folders={folders}
+              utmTemplates={utmTemplates}
+              defaultDomain={activeDefaultDomain}
+              shortHost={shortHost}
+              displayShortHost={displayShortHost}
+              userName={user.name}
+              loading={loading}
+              onRefresh={loadWorkspaceData}
+              onCreateLink={() => {
+                setEditingLink(null);
+                setBuilderOpen(true);
+              }}
+              onEditLink={(link) => {
+                setEditingLink(link);
+                setBuilderOpen(true);
+              }}
+              onInspectSlug={(slug) => {
+                setFilters((prev) => ({ ...prev, slug }));
+                setAnalyticsTab('overview');
+                setActivePage('home');
+              }}
+              onOpenConnections={() => {
+                setConnectionsTab('overview');
+                setActivePage('connections');
+              }}
+              onToast={showToast}
+            />
+          )}
+
+          {activePage === 'connections' && (
+            <ConnectionsView
+              activeTab={connectionsTab}
+              onChangeTab={setConnectionsTab}
+              links={links}
+              domains={domains}
+              cnameTarget={cnameTarget}
+              plan={billing?.plan ?? 'free'}
+              domainLimit={billing?.domainLimit ?? 0}
+              authMode={authMode}
+              agentKeys={agentKeys}
               mfaVerified={user.mfaVerified}
               shopifyError={shopifyError}
               onClearShopifyError={() => setShopifyError(null)}
+              onOpenBilling={() => setActivePage('billing')}
               onRequireStepUp={requestStepUp}
               onReload={loadWorkspaceData}
               onToast={showToast}
@@ -521,57 +567,41 @@ function AuthenticatedApp() {
               onToast={showToast}
             />
           )}
-
-          {activePage === 'library' && (
-            <LibraryView
-              folders={folders}
-              tags={tags}
-              templates={utmTemplates}
-              links={links}
-              onBackToLinks={() => setActivePage('links')}
-              onReload={loadWorkspaceData}
-              onToast={showToast}
-            />
-          )}
         </div>
       </main>
 
       <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
         <button
+          id="mobile-nav-home-btn"
           type="button"
-          className={`mobile-nav-btn mobile-tab ${activePage === 'engagement' ? 'active' : ''}`}
-          onClick={() => setActivePage('engagement')}
+          className={`mobile-nav-btn mobile-tab ${activePage === 'home' ? 'active' : ''}`}
+          onClick={() => setActivePage('home')}
         >
-          <TrendingUp size={19} strokeWidth={1.8} /> Overview
+          <Home size={19} strokeWidth={1.8} /> Home
         </button>
         <button
+          id="mobile-nav-partners-btn"
           type="button"
-          className={`mobile-nav-btn mobile-tab ${activePage === 'links' || activePage === 'library' ? 'active' : ''}`}
-          onClick={() => setActivePage('links')}
+          className={`mobile-nav-btn mobile-tab ${activePage === 'partners' ? 'active' : ''}`}
+          onClick={() => setActivePage('partners')}
         >
-          <Link2 size={19} strokeWidth={1.8} /> Links
+          <Users size={19} strokeWidth={1.8} /> Partners
         </button>
         <button
+          id="mobile-nav-campaigns-btn"
           type="button"
-          className={`mobile-nav-btn mobile-tab ${activePage === 'domains' ? 'active' : ''}`}
-          onClick={() => setActivePage('domains')}
+          className={`mobile-nav-btn mobile-tab ${activePage === 'campaigns' ? 'active' : ''}`}
+          onClick={() => setActivePage('campaigns')}
         >
-          <Globe size={19} strokeWidth={1.8} /> Domains
+          <Megaphone size={19} strokeWidth={1.8} /> Campaigns
         </button>
         <button
-          id="mobile-nav-store-btn"
+          id="mobile-nav-connections-btn"
           type="button"
-          className={`mobile-nav-btn mobile-tab ${activePage === 'conversions' || activePage === 'billing' ? 'active' : ''}`}
-          onClick={() => setActivePage('conversions')}
+          className={`mobile-nav-btn mobile-tab ${activePage === 'connections' || activePage === 'billing' ? 'active' : ''}`}
+          onClick={() => setActivePage('connections')}
         >
-          <Blocks size={19} strokeWidth={1.8} /> Sales
-        </button>
-        <button
-          type="button"
-          className={`mobile-nav-btn mobile-tab ${activePage === 'agents' ? 'active' : ''}`}
-          onClick={() => setActivePage('agents')}
-        >
-          <Bot size={19} strokeWidth={1.8} /> Copilot
+          <PlugZap size={19} strokeWidth={1.8} /> Setup
         </button>
       </nav>
 
@@ -618,10 +648,13 @@ function AuthenticatedApp() {
         onOpenWalkthrough={() => setWalkthroughOpen(true)}
         onOpenBilling={() => setActivePage('billing')}
         onOpenExtensions={(tab) => {
-          setExtensionsTab(tab);
-          setActivePage('conversions');
+          setConnectionsTab(tab);
+          setActivePage('connections');
         }}
-        onOpenAgents={() => setActivePage('agents')}
+        onOpenAgents={() => {
+          setConnectionsTab('agent');
+          setActivePage('connections');
+        }}
         onLogout={() => void handleLogout()}
         onToast={showToast}
       />
@@ -643,7 +676,7 @@ function AuthenticatedApp() {
         onInspectLink={(slug) => {
           setFilters((prev) => ({ ...prev, slug }));
           setAnalyticsTab('overview');
-          setActivePage('engagement');
+          setActivePage('home');
         }}
       />
 

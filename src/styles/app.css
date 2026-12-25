@@ -1595,7 +1595,7 @@ code {
     backdrop-filter: blur(18px);
     border-top: 1px solid var(--line);
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 2px;
     z-index: 40;
   }
@@ -4309,5 +4309,252 @@ code {
 
   .dd-roi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ─── Brel v2: 4-Tab Hub, All Channels, Direct Ad Links & Partners ─── */
+.v2-hub {
+  display: grid;
+  gap: 16px;
+}
+
+.v2-hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft, #f1ede4);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.v2-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 13px;
+  border-radius: 10px;
+  min-height: 36px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.v2-hub-tab:hover {
+  color: var(--ink);
+}
+
+.v2-hub-tab.active {
+  background: #ffffff;
+  color: var(--ink);
+  border-color: var(--line);
+  box-shadow: 0 2px 6px rgba(23, 22, 20, 0.05);
+}
+
+.v2-channels-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.v2-table-card {
+  padding: 18px;
+}
+
+.v2-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.v2-ledger-table th {
+  text-align: left;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  font-weight: 700;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.v2-ledger-table td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--line-soft, #f1ede4);
+  vertical-align: middle;
+}
+
+.v2-ledger-table tr:last-child td {
+  border-bottom: none;
+}
+
+.v2-ledger-table .num {
+  text-align: right;
+}
+
+.v2-clickable-row {
+  cursor: pointer;
+}
+
+.v2-clickable-row:hover td {
+  background: #faf8f4;
+}
+
+.v2-subline {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.v2-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: #e5efe9;
+  color: #0f5132;
+  white-space: nowrap;
+}
+
+.v2-source-pill.neutral {
+  background: #f1ede4;
+  color: #4b463f;
+}
+
+.v2-code-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #f8f6f1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.v2-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.v2-link-btn:hover strong {
+  color: #0f5132;
+}
+
+.v2-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.v2-empty-card {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 24px;
+}
+
+.v2-partner-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.v2-roadmap-note {
+  margin-bottom: 16px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  border: 1px solid #ebd1a9;
+  background: #fbf1e3;
+  color: #4b463f;
+  font-size: 13px;
+  line-height: 1.48;
+}
+
+.v2-roadmap-note strong {
+  color: #171614;
+}
+
+.v2-mobile-cards {
+  display: none;
+  gap: 10px;
+}
+
+.v2-mobile-card {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #f8f6f1;
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: grid;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--ink);
+}
+
+.v2-mobile-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.v2-mobile-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+
+.v2-mobile-metrics span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 860px) {
+  .v2-partner-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .v2-hub-tabs {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+
+  .v2-ledger-table {
+    display: none;
+  }
+
+  .v2-mobile-cards {
+    display: grid;
+  }
+
+  .v2-table-card {
+    padding: 14px;
   }
 }

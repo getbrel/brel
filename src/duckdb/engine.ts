@@ -446,7 +446,9 @@ class EdgeDuckDbEngine {
             device VARCHAR, browser VARCHAR, os VARCHAR, referer VARCHAR, referer_url VARCHAR,
             qr INTEGER, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
             colo VARCHAR, latency_ms INTEGER, route_reason VARCHAR, customer_id VARCHAR,
-            event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR
+            event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR,
+            attribution_source VARCHAR, ad_platform VARCHAR, click_token_type VARCHAR,
+            landing_path VARCHAR, referrer_host VARCHAR
           );
           CREATE TABLE IF NOT EXISTS links (
             id VARCHAR, domain VARCHAR, slug VARCHAR, url VARCHAR, title VARCHAR,
@@ -548,6 +550,11 @@ class EdgeDuckDbEngine {
           sale_amount_cents: e.saleAmountCents,
           sale_status: e.saleStatus ?? '',
           click_id: e.clickId ?? '',
+          attribution_source: e.attributionSource ?? '',
+          ad_platform: e.adPlatform ?? '',
+          click_token_type: e.clickTokenType ?? '',
+          landing_path: e.landingPath ?? '',
+          referrer_host: e.referrerHost ?? '',
         }));
 
         const mappedLinks = links.map((l) => ({
@@ -634,7 +641,12 @@ class EdgeDuckDbEngine {
                 CAST(event_name AS VARCHAR) AS event_name,
                 CAST(sale_amount_cents AS DOUBLE) AS sale_amount_cents,
                 CAST(sale_status AS VARCHAR) AS sale_status,
-                CAST(click_id AS VARCHAR) AS click_id
+                CAST(click_id AS VARCHAR) AS click_id,
+                CAST(COALESCE(attribution_source, '') AS VARCHAR) AS attribution_source,
+                CAST(COALESCE(ad_platform, '') AS VARCHAR) AS ad_platform,
+                CAST(COALESCE(click_token_type, '') AS VARCHAR) AS click_token_type,
+                CAST(COALESCE(landing_path, '') AS VARCHAR) AS landing_path,
+                CAST(COALESCE(referrer_host, '') AS VARCHAR) AS referrer_host
               FROM read_json_auto('events.json')
             `);
           } finally {
@@ -648,7 +660,9 @@ class EdgeDuckDbEngine {
               device VARCHAR, browser VARCHAR, os VARCHAR, referer VARCHAR, referer_url VARCHAR,
               qr INTEGER, utm_source VARCHAR, utm_medium VARCHAR, utm_campaign VARCHAR,
               colo VARCHAR, latency_ms INTEGER, route_reason VARCHAR, customer_id VARCHAR,
-              event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR
+              event_name VARCHAR, sale_amount_cents DOUBLE, sale_status VARCHAR, click_id VARCHAR,
+              attribution_source VARCHAR, ad_platform VARCHAR, click_token_type VARCHAR,
+              landing_path VARCHAR, referrer_host VARCHAR
             )
           `);
         }

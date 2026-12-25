@@ -3829,4 +3829,177 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(run2).toEqual({ sent: 0, skipped: 0 });
     expect(sentEmails).toHaveLength(2);
   });
+
+  it('captures direct ad/UTM/AI visits via Shopify pixel & site pixel without short links, attributes repeat orders, and exposes beacon script', async () => {
+    const env = createMemoryWorkspaceEnv('test-direct-capture-secret');
+    const cookie = await loginDevSession(env, 'direct-v2@getbrel.com');
+
+    // Fetch Shopify & Stripe integration configs to register pixel tokens
+    const shpCfgRes = await app.request('/api/integrations/shopify', { headers: { Cookie: cookie } }, env);
+    expect(shpCfgRes.status).toBe(200);
+    const shpCfg = ((await shpCfgRes.json()) as { config: { pixelToken: string } }).config;
+
+    const strCfgRes = await app.request('/api/integrations/stripe', { headers: { Cookie: cookie } }, env);
+    expect(strCfgRes.status).toBe(200);
+    const strCfg = ((await strCfgRes.json()) as { config: { sitePixelToken: string; sitePixelUrl: string } }).config;
+    expect(strCfg.sitePixelToken).toMatch(/^site_/);
+    expect(strCfg.sitePixelUrl).toContain(`/api/pixel/site/${strCfg.sitePixelToken}`);
+
+    // /track.js includes direct capture + data-site beacon
+    const trackRes = await app.request('/track.js', {}, env);
+    expect(trackRes.status).toBe(200);
+    const trackBody = await trackRes.text();
+    expect(trackBody).toContain('/api/pixel/site/');
+    expect(trackBody).toContain('fbclid');
+    expect(trackBody).toContain('chatgpt.com');
+
+    // 1. Shopify pixel direct Meta ad page_viewed (no brel_id short link)
+    const linksBefore = ((await (await app.request('/api/links', { headers: { Cookie: cookie } }, env)).json()) as { links: unknown[] }).links.length;
+    const directMetaRes = await app.request(
+      `/api/pixel/shopify/${shpCfg.pixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'page_viewed',
+          isDirect: true,
+          clickId: 'dir_meta_test_01',
+          url: 'https://shop.example/serum?utm_source=meta&utm_medium=paid_social&utm_campaign=spring_retarget&fbclid=IwAR_test',
+          referer: 'https://www.facebook.com/',
+        }),
+      },
+      env,
+    );
+    expect(directMetaRes.status).toBe(200);
+    const directMetaJson = (await directMetaRes.json()) as { recorded: boolean; adPlatform: string; slug: string };
+    expect(directMetaJson.recorded).toBe(true);
+    expect(directMetaJson.adPlatform).toBe('meta');
+    expect(directMetaJson.slug).toBe('direct:meta:spring_retarget');
+
+    // No fake row created inside links table
+    const linksAfter = ((await (await app.request('/api/links', { headers: { Cookie: cookie } }, env)).json()) as { links: unknown[] }).links.length;
+    expect(linksAfter).toBe(linksBefore);
+
+    // 2. First order attributed via direct click cookie
+    const order1 = await app.request(
+      `/api/pixel/shopify/${shpCfg.pixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'checkout_completed',
+          clickId: 'dir_meta_test_01',
+          orderId: 'shp_dir_ord_1',
+          customerExternalId: 'shopify_99001',
+          subtotalAmount: '85.00',
+          totalTaxAmount: '6.80',
+          totalAmount: '91.80',
+          currency: 'USD',
+        }),
+      },
+      env,
+    );
+    expect(order1.status).toBe(200);
+    const o1Json = (await order1.json()) as { handled: boolean; slug: string; netCents: number };
+    expect(o1Json.handled).toBe(true);
+    expect(o1Json.slug).toBe('direct:meta:spring_retarget');
+    expect(o1Json.netCents).toBe(8500);
+
+    // 3. Repeat order by same customerExternalId (no cookie) still resolves to same direct Meta campaign
+    const order2 = await app.request(
+      `/api/pixel/shopify/${shpCfg.pixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'checkout_completed',
+          orderId: 'shp_dir_ord_2',
+          customerExternalId: 'shopify_99001',
+          subtotalAmount: '50.00',
+          totalTaxAmount: '4.00',
+          totalAmount: '54.00',
+          currency: 'USD',
+        }),
+      },
+      env,
+    );
+    expect(order2.status).toBe(200);
+    const o2Json = (await order2.json()) as { handled: boolean; slug: string; netCents: number };
+    expect(o2Json.handled).toBe(true);
+    expect(o2Json.slug).toBe('direct:meta:spring_retarget');
+    expect(o2Json.netCents).toBe(5000);
+
+    // 4. Site pixel captures gclid + AI referrer, deduplicates clickId, ignores plain visits, 404s unknown token
+    const badTok = await app.request('/api/pixel/site/site_unknown_token', { method: 'POST', body: '{}' }, env);
+    expect(badTok.status).toBe(404);
+
+    const gclidRes = await app.request(
+      `/api/pixel/site/${strCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clickId: 'dir_goog_test_01',
+          url: 'https://site.example/kit?gclid=CjwK_test_99',
+        }),
+      },
+      env,
+    );
+    expect(((await gclidRes.json()) as { recorded: boolean; adPlatform: string }).recorded).toBe(true);
+
+    const gclidDup = await app.request(
+      `/api/pixel/site/${strCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clickId: 'dir_goog_test_01',
+          url: 'https://site.example/kit?gclid=CjwK_test_99',
+        }),
+      },
+      env,
+    );
+    expect(((await gclidDup.json()) as { deduplicated?: boolean }).deduplicated).toBe(true);
+
+    const aiRes = await app.request(
+      `/api/pixel/site/${strCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clickId: 'dir_ai_test_01',
+          url: 'https://site.example/serum',
+          referer: 'https://chatgpt.com/c/123',
+        }),
+      },
+      env,
+    );
+    expect(((await aiRes.json()) as { adPlatform: string }).adPlatform).toBe('ai');
+
+    const plainRes = await app.request(
+      `/api/pixel/site/${strCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://site.example/about', referer: 'https://site.example/' }),
+      },
+      env,
+    );
+    expect(((await plainRes.json()) as { recorded: boolean }).recorded).toBe(false);
+
+    // 5. GET /events and GET /sales expose direct attribution fields
+    const evs = ((await (await app.request('/api/events?limit=50', { headers: { Cookie: cookie } }, env)).json()) as {
+      events: Array<{ slug: string; attributionSource?: string; adPlatform?: string; clickTokenType?: string }>;
+    }).events;
+    expect(evs.some((e) => e.slug === 'direct:meta:spring_retarget' && e.adPlatform === 'meta' && e.clickTokenType === 'fbclid')).toBe(true);
+    expect(evs.some((e) => e.slug === 'direct:ai:chatgpt.com' && e.attributionSource === 'direct_ai')).toBe(true);
+
+    const sls = ((await (await app.request('/api/sales?limit=20', { headers: { Cookie: cookie } }, env)).json()) as {
+      sales: Array<{ slug: string; adPlatform?: string; effectiveCents: number; buyerOrderNumber: number }>;
+    }).sales;
+    const metaSales = sls.filter((s) => s.slug === 'direct:meta:spring_retarget');
+    expect(metaSales).toHaveLength(2);
+    expect(metaSales.every((s) => s.adPlatform === 'meta')).toBe(true);
+    expect(metaSales.some((s) => s.buyerOrderNumber === 2)).toBe(true);
+  });
 });

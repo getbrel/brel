@@ -284,6 +284,13 @@ export interface AnalyticsEventRecord {
   utmSource: string;
   utmMedium: string;
   utmCampaign: string;
+  utmContent?: string;
+  utmTerm?: string;
+  attributionSource?: string;
+  adPlatform?: string;
+  clickTokenType?: string;
+  landingPath?: string;
+  referrerHost?: string;
   colo: string;
   latencyMs: number;
   routeReason: string;
@@ -359,6 +366,7 @@ export interface AnalyticsSaleRecord {
   effectiveCents: number;
   status: SaleStatus;
   attributionSource: string;
+  adPlatform?: string;
   buyerOrderNumber: number;
   isRepeatBuyer: boolean;
   createdAt: string;
@@ -418,6 +426,8 @@ export interface StripeIntegrationConfig {
   cookieDays: number;
   cookieDomain: string;
   scriptUrl: string;
+  sitePixelToken?: string;
+  sitePixelUrl?: string;
 }
 
 export interface ShopifyIntegrationConfig {

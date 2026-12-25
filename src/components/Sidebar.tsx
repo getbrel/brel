@@ -1,23 +1,20 @@
 import {
-  Blocks,
-  Bot,
-  Globe,
-  Link2,
+  Home,
+  Megaphone,
+  PlugZap,
   Search,
-  TrendingUp,
+  Users,
 } from 'lucide-react';
 import type { AuthMode, BillingStatusResponse, SessionUser } from '../api.js';
 import { AccountMenu, type AccountTab } from './AccountMenu.js';
 import { BrelWordmark } from './BrelMark.js';
 
 export type NavPage =
-  | 'links'
-  | 'domains'
-  | 'engagement'
-  | 'conversions'
-  | 'agents'
-  | 'billing'
-  | 'library';
+  | 'home'
+  | 'partners'
+  | 'campaigns'
+  | 'connections'
+  | 'billing';
 
 interface SidebarProps {
   activePage: NavPage;
@@ -30,6 +27,7 @@ interface SidebarProps {
   onLogout: () => void;
   onOpenCommandPalette: () => void;
   linkCount: number;
+  partnerCount?: number;
 }
 
 export function Sidebar({
@@ -43,6 +41,7 @@ export function Sidebar({
   onLogout,
   onOpenCommandPalette,
   linkCount,
+  partnerCount = 0,
 }: SidebarProps) {
   const plan = billing?.plan ?? 'free';
   const isTrialing = billing?.status === 'trialing';
@@ -64,7 +63,7 @@ export function Sidebar({
           <button
             type="button"
             className="sidebar-brand-btn"
-            onClick={() => onSelectPage('engagement')}
+            onClick={() => onSelectPage('home')}
           >
             <BrelWordmark height={21} />
           </button>
@@ -82,62 +81,52 @@ export function Sidebar({
 
         <nav className="nav-section">
           <button
+            id="nav-home-btn"
             type="button"
-            className={`nav-item ${activePage === 'engagement' ? 'active' : ''}`}
-            onClick={() => onSelectPage('engagement')}
+            className={`nav-item ${activePage === 'home' ? 'active' : ''}`}
+            onClick={() => onSelectPage('home')}
           >
             <span className="nav-item-left">
-              <TrendingUp size={15} />
-              Overview
+              <Home size={15} />
+              Home
             </span>
           </button>
 
           <button
-            id="nav-links-btn"
+            id="nav-partners-btn"
             type="button"
-            className={`nav-item ${activePage === 'links' || activePage === 'library' ? 'active' : ''}`}
-            onClick={() => onSelectPage('links')}
+            className={`nav-item ${activePage === 'partners' ? 'active' : ''}`}
+            onClick={() => onSelectPage('partners')}
           >
             <span className="nav-item-left">
-              <Link2 size={15} />
-              Links
+              <Users size={15} />
+              Partners
+            </span>
+            {partnerCount > 0 && <span className="nav-pill">{partnerCount}</span>}
+          </button>
+
+          <button
+            id="nav-campaigns-btn"
+            type="button"
+            className={`nav-item ${activePage === 'campaigns' ? 'active' : ''}`}
+            onClick={() => onSelectPage('campaigns')}
+          >
+            <span className="nav-item-left">
+              <Megaphone size={15} />
+              Campaigns
             </span>
             <span className="nav-pill">{linkCount}</span>
           </button>
 
           <button
-            id="nav-domains-btn"
+            id="nav-connections-btn"
             type="button"
-            className={`nav-item ${activePage === 'domains' ? 'active' : ''}`}
-            onClick={() => onSelectPage('domains')}
+            className={`nav-item ${activePage === 'connections' ? 'active' : ''}`}
+            onClick={() => onSelectPage('connections')}
           >
             <span className="nav-item-left">
-              <Globe size={15} />
-              Domains
-            </span>
-          </button>
-
-          <button
-            id="nav-store-btn"
-            type="button"
-            className={`nav-item ${activePage === 'conversions' ? 'active' : ''}`}
-            onClick={() => onSelectPage('conversions')}
-          >
-            <span className="nav-item-left">
-              <Blocks size={15} />
-              Sales
-            </span>
-          </button>
-
-          <button
-            id="nav-copilot-btn"
-            type="button"
-            className={`nav-item ${activePage === 'agents' ? 'active' : ''}`}
-            onClick={() => onSelectPage('agents')}
-          >
-            <span className="nav-item-left">
-              <Bot size={15} />
-              Copilot
+              <PlugZap size={15} />
+              Connections
             </span>
           </button>
         </nav>

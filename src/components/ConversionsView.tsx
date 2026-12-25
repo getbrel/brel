@@ -35,6 +35,7 @@ interface ConversionsViewProps {
   links: ShortLinkRecord[];
   activeTab?: ExtensionTab;
   onChangeTab?: (tab: ExtensionTab) => void;
+  embedded?: boolean;
   mfaVerified?: boolean;
   shopifyError?: { message: string; ref?: string } | null;
   onClearShopifyError?: () => void;
@@ -61,6 +62,7 @@ function formatMatchSource(src: string): string {
 export function ConversionsView({
   activeTab,
   onChangeTab,
+  embedded = false,
   mfaVerified = false,
   shopifyError = null,
   onClearShopifyError,
@@ -179,7 +181,7 @@ export function ConversionsView({
     try {
       const res = await syncStripeOrders();
       await Promise.all([loadAll(), onReload()]);
-      onToast(res.imported > 0 ? `Found ${res.imported} new Stripe sale(s)!` : 'Stripe is up to date — no new sales yet.');
+      onToast(res.imported > 0 ? `Found ${res.imported} new Stripe sale(s)!` : 'Stripe is up to date. No new sales yet.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Stripe sync failed');
     } finally {
@@ -206,7 +208,7 @@ export function ConversionsView({
     try {
       const res = await syncShopifyOrders();
       await Promise.all([loadAll(), onReload()]);
-      onToast(res.imported > 0 ? `Found ${res.imported} new Shopify sale(s)!` : 'Shopify is up to date — no new sales yet.');
+      onToast(res.imported > 0 ? `Found ${res.imported} new Shopify sale(s)!` : 'Shopify is up to date. No new sales yet.');
     } catch (err) {
       const e = err as Error & { ref?: string };
       setShopifySyncError({
@@ -327,12 +329,13 @@ export function ConversionsView({
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://getbrel.com';
   const scriptTagUrl =
     origin.includes('localhost') || origin.includes('127.0.0.1') ? `${origin}/track.js` : 'https://getbrel.com/track.js';
-  const scriptSnippet = `<script defer src="${scriptTagUrl}"></script>`;
+  const siteAttr = stripeCfg?.sitePixelToken ? ` data-site="${stripeCfg.sitePixelToken}"` : '';
+  const scriptSnippet = `<script defer src="${scriptTagUrl}"${siteAttr}></script>`;
 
   const platformHelp: Record<'webflow' | 'wordpress' | 'custom', string> = {
     webflow: 'Webflow: Site Settings → Custom Code → Head Code. Framer: Site Settings → General → Custom Code → Start of <head>.',
     wordpress: 'WordPress: install WPCode (or Header/Footer plugin) and paste in Head. Squarespace: Settings → Developer Tools → Code Injection → Header.',
-    custom: 'Paste this line inside your website header. If you build your own checkout page, pass the visitor reference when creating the Stripe session.',
+    custom: 'Paste this line inside your website header. It tracks both short links and normal paid ad links on your site.',
   };
 
   function renderStripeSiteCard() {
@@ -341,12 +344,12 @@ export function ConversionsView({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
             <div className="field-label" style={{ marginBottom: 0 }}>
-              Sending visitors to your own website before Stripe?
+              Track normal ad links &amp; website visits
             </div>
-            <span className="pill-neutral">Optional</span>
+            <span className="pill-neutral">Recommended</span>
           </div>
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-            Skip this if you link straight to buy.stripe.com or use backup discount codes. Only needed if your short link lands on your own website first.
+            Paste once inside your site header. Reads normal Meta, Google, TikTok, email, and ChatGPT links directly on your site with no redirect short link needed, and keeps creator links connected to Stripe checkout.
           </p>
         </div>
 
@@ -416,10 +419,12 @@ export function ConversionsView({
     <div>
       <div className="page-header">
         <div style={{ minWidth: 0, flex: '1 1 260px' }}>
-          <div className="eyebrow">Automatic sales tracking</div>
-          <h1 className="page-title">Sales</h1>
+          <div className="eyebrow">{embedded ? 'Store & checkout tracking' : 'Automatic sales tracking'}</div>
+          <h1 className="page-title">{embedded ? 'Connections' : 'Sales'}</h1>
           <p className="page-subtitle">
-            Connect Shopify or Stripe once and Brel automatically matches orders to the links that drove them.
+            {embedded
+              ? 'Connect Shopify or Stripe once. Brel matches orders and refunds back to the ad or creator link that drove them.'
+              : 'Connect Shopify or Stripe once and Brel automatically matches orders to the links that drove them.'}
           </p>
         </div>
         <button type="button" className="btn btn-secondary btn-sm" style={{ flexShrink: 0 }} onClick={() => void loadAll()}>
@@ -427,35 +432,37 @@ export function ConversionsView({
         </button>
       </div>
 
-      <div className="metric-tabs" role="tablist" aria-label="Store tabs">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'overview'}
-          className={`metric-tab ${tab === 'overview' ? 'active' : ''}`}
-          onClick={() => setTab('overview')}
-        >
-          Overview
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'shopify'}
-          className={`metric-tab ${tab === 'shopify' ? 'active' : ''}`}
-          onClick={() => setTab('shopify')}
-        >
-          Shopify
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'stripe'}
-          className={`metric-tab ${tab === 'stripe' ? 'active' : ''}`}
-          onClick={() => setTab('stripe')}
-        >
-          Stripe
-        </button>
-      </div>
+      {!embedded && (
+        <div className="metric-tabs" role="tablist" aria-label="Store tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'overview'}
+            className={`metric-tab ${tab === 'overview' ? 'active' : ''}`}
+            onClick={() => setTab('overview')}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'shopify'}
+            className={`metric-tab ${tab === 'shopify' ? 'active' : ''}`}
+            onClick={() => setTab('shopify')}
+          >
+            Shopify
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'stripe'}
+            className={`metric-tab ${tab === 'stripe' ? 'active' : ''}`}
+            onClick={() => setTab('stripe')}
+          >
+            Stripe
+          </button>
+        </div>
+      )}
 
       {tab === 'overview' && (
         <div style={{ display: 'grid', gap: 18 }}>
@@ -593,7 +600,7 @@ export function ConversionsView({
                   {(!ledger || ledger.sales.length === 0) && (
                     <tr>
                       <td colSpan={5} style={{ color: 'var(--ink-muted)' }}>
-                        No sales matched yet. Connect Shopify or Stripe above and share a link — orders appear here automatically.
+                        No sales matched yet. Connect Shopify or Stripe above and share a link. Orders appear here automatically.
                       </td>
                     </tr>
                   )}
@@ -717,7 +724,7 @@ export function ConversionsView({
                     Connected to {shopifyCfg.shopName || shopifyCfg.shopDomain}
                   </strong>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                    {shopifyCfg.shopDomain} · {trackingComplete ? 'Automatic order and refund tracking is active' : 'Connected — automatic tracking needs attention'}
+                    {shopifyCfg.shopDomain} · {trackingComplete ? 'Automatic order and refund tracking is active' : 'Connected, automatic tracking needs attention'}
                   </div>
                 </div>
               </div>
@@ -768,7 +775,7 @@ export function ConversionsView({
             <div>
               <strong style={{ fontSize: 16 }}>Connect Stripe</strong>
               <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--ink-secondary)' }}>
-                Authorize a read-only Stripe key in two clicks — Brel tracks sales, subscriptions, and refunds without ever touching your payouts.
+                Authorize a read-only Stripe key in two clicks. Brel tracks sales, subscriptions, and refunds without ever touching your payouts.
               </p>
             </div>
             {stripeCfg?.apiKeyConfigured && (

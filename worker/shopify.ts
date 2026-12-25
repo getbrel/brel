@@ -157,7 +157,8 @@ export function extractShopifyAttributionHints(order: Record<string, unknown>): 
       ? (order.customer as Record<string, unknown>)
       : null;
   const shopifyCustId = readStr(custObj?.id, 100);
-  const customerExternalId = customExternalId ?? (shopifyCustId ? `shopify_${shopifyCustId}` : null);
+  const topLevelCustExt = readStr(order.customerExternalId, 120);
+  const customerExternalId = customExternalId ?? topLevelCustExt ?? (shopifyCustId ? `shopify_${shopifyCustId}` : null);
 
   const email =
     readStr(custObj?.email, 160) ??

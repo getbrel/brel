@@ -769,7 +769,7 @@ app.use('/api/*', async (c, next) => {
   // CSRF Origin / Fetch-Metadata guard on browser-authenticated state-changing requests
   const method = c.req.method.toUpperCase();
   const isStateChange = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-  const isPixelEndpoint = path.startsWith('/api/pixel/shopify/');
+  const isPixelEndpoint = path.startsWith('/api/pixel/shopify/') || path.startsWith('/api/pixel/site/');
   const hasBearer = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
 
   if (isStateChange && !isPixelEndpoint && !hasBearer) {
@@ -2605,6 +2605,9 @@ function enrichStripeConfig(origin: string, config: StripeIntegrationConfig): St
     ...config,
     webhookUrl: `${origin}/webhooks/stripe/${encodeURIComponent(config.webhookToken)}`,
     scriptUrl: `${origin}/s/analytics.js`,
+    ...(config.sitePixelToken
+      ? { sitePixelUrl: `${origin}/api/pixel/site/${encodeURIComponent(config.sitePixelToken)}` }
+      : {}),
   };
 }
 
@@ -2615,7 +2618,10 @@ app.get('/api/integrations/stripe', async (c) => {
   const res = await forwardToWorkspace(c.env, ws, '/integrations/stripe');
   if (!res.ok) return res;
   const payload = (await res.json()) as { ok: boolean; config: StripeIntegrationConfig };
-  await registerWebhookToken(c.env, payload.config.webhookToken, ws);
+  await Promise.all([
+    registerWebhookToken(c.env, payload.config.webhookToken, ws),
+    payload.config.sitePixelToken ? registerWebhookToken(c.env, payload.config.sitePixelToken, ws) : Promise.resolve(),
+  ]);
   return c.json({ ok: true, config: enrichStripeConfig(readExternalOrigin(c.req.raw), payload.config) });
 });
 
@@ -2626,7 +2632,10 @@ app.put('/api/integrations/stripe', async (c) => {
   const res = await forwardToWorkspace(c.env, ws, '/integrations/stripe', undefined, c.req.raw);
   if (!res.ok) return res;
   const payload = (await res.json()) as { ok: boolean; config: StripeIntegrationConfig };
-  await registerWebhookToken(c.env, payload.config.webhookToken, ws);
+  await Promise.all([
+    registerWebhookToken(c.env, payload.config.webhookToken, ws),
+    payload.config.sitePixelToken ? registerWebhookToken(c.env, payload.config.sitePixelToken, ws) : Promise.resolve(),
+  ]);
   return c.json({ ok: true, config: enrichStripeConfig(readExternalOrigin(c.req.raw), payload.config) });
 });
 
@@ -2679,6 +2688,9 @@ app.post('/api/integrations/stripe/connect', async (c) => {
       }),
     });
     const saved = (await saveRes.json()) as { config: StripeIntegrationConfig };
+    if (saved.config.sitePixelToken) {
+      await registerWebhookToken(c.env, saved.config.sitePixelToken, ws);
+    }
     return c.json({ ok: true, config: enrichStripeConfig(origin, saved.config) });
   } catch (err) {
     return c.json({ ok: false, message: err instanceof Error ? err.message : 'Stripe verification failed.' }, 400);
@@ -3495,6 +3507,34 @@ app.post('/api/integrations/shopify/rotate-url', async (c) => {
     registerWebhookToken(c.env, payload.config.pixelToken, ws),
   ]);
   return c.json({ ok: true, config: enrichShopifyConfig(readExternalOrigin(c.req.raw), payload.config) });
+});
+
+app.options('/api/pixel/site/:token', () => {
+  return withPixelCors(new Response(null, { status: 204 }));
+});
+
+app.post('/api/pixel/site/:token', async (c) => {
+  const token = c.req.param('token').trim();
+  const ws = await lookupWebhookWorkspace(c.env, token);
+  if (!ws) {
+    return withPixelCors(c.json({ ok: false, code: 'NOT_FOUND', message: 'Unknown site pixel endpoint.' }, 404));
+  }
+  const rawBytes = await c.req.raw.arrayBuffer();
+  if (rawBytes.byteLength > 16_384) {
+    return withPixelCors(c.json({ ok: false, code: 'PAYLOAD_TOO_LARGE', message: 'Payload exceeds 16KB limit.' }, 413));
+  }
+  const cfHeaders = copyCfHeaders(c.req.raw);
+  const pixelHeaders = new Headers({ 'Content-Type': 'application/json' });
+  for (const h of ['X-CF-Colo', 'X-CF-Country', 'X-CF-Region', 'X-CF-City', 'X-CF-Continent', 'User-Agent', 'Referer']) {
+    const val = cfHeaders.get(h) ?? (h === 'Referer' ? c.req.header('Referer') : null);
+    if (val) pixelHeaders.set(h, val);
+  }
+  const res = await forwardToWorkspace(c.env, ws, '/pixel/site', {
+    method: 'POST',
+    headers: pixelHeaders,
+    body: rawBytes,
+  });
+  return withPixelCors(res);
 });
 
 app.options('/api/pixel/shopify/:token', () => {

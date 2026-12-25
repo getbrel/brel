@@ -18,6 +18,40 @@ export function buildAnalyticsScript(origin: string): string {
   var cookieDomain = (ds.cookieDomain || '').trim();
   var customParam = (ds.queryParam || '').trim();
   var stripParam = ds.stripParam !== 'false';
+  var siteToken = (ds.site || '').trim();
+  var DIRECT_PARAMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'gbraid', 'wbraid', 'ttclid', 'msclkid'];
+  var AI_HOSTS = ['chatgpt.com', 'chat.openai.com', 'perplexity.ai', 'claude.ai', 'copilot.microsoft.com', 'gemini.google.com'];
+
+  function makeDirectId() {
+    try {
+      if (window.crypto && window.crypto.getRandomValues) {
+        var b = new Uint8Array(8);
+        window.crypto.getRandomValues(b);
+        var hex = '';
+        for (var i = 0; i < b.length; i++) hex += ('0' + b[i].toString(16)).slice(-2);
+        return 'dir_' + hex;
+      }
+    } catch (e) {}
+    return 'dir_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  function hasAiReferrer(ref) {
+    if (!ref) return false;
+    try {
+      var host = new URL(ref).hostname.toLowerCase().replace(/^www\./, '');
+      for (var i = 0; i < AI_HOSTS.length; i++) {
+        if (host === AI_HOSTS[i] || host.slice(-(AI_HOSTS[i].length + 1)) === '.' + AI_HOSTS[i]) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function hasDirectSignal(u, ref) {
+    for (var i = 0; i < DIRECT_PARAMS.length; i++) {
+      if (u.searchParams.get(DIRECT_PARAMS[i])) return true;
+    }
+    return hasAiReferrer(ref);
+  }
 
   function readCookie(name) {
     var parts = document.cookie ? document.cookie.split(';') : [];
@@ -68,6 +102,32 @@ export function buildAnalyticsScript(origin: string): string {
         }
         if (changed) {
           window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+      }
+    } else {
+      var ref = document.referrer || '';
+      if (hasDirectSignal(url, ref)) {
+        var directId = makeDirectId();
+        writeCookie(cookieName, directId);
+        if (siteToken && typeof fetch === 'function') {
+          var dedupeKey = 'brel_dir_' + url.pathname + url.search + '|' + ref;
+          var already = false;
+          try {
+            already = Boolean(window.sessionStorage && window.sessionStorage.getItem(dedupeKey));
+            if (!already && window.sessionStorage) window.sessionStorage.setItem(dedupeKey, '1');
+          } catch (e) {}
+          if (!already) {
+            fetch(ORIGIN + '/api/pixel/site/' + encodeURIComponent(siteToken), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                clickId: directId,
+                url: window.location.href,
+                referer: ref
+              }),
+              keepalive: true
+            }).catch(function () {});
+          }
         }
       }
     }

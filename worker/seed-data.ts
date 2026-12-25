@@ -653,5 +653,199 @@ export async function seedWorkspaceDatabase(sql: SqlStorage, domain: string): Pr
     );
   }
 
+  // Seed direct ad/UTM/AI visits so Home & Campaigns show direct capture out of the box.
+  const directSeeds = [
+    {
+      linkId: 'dir_meta0001',
+      slug: 'direct:meta:spring_retarget',
+      url: 'https://demo-store.example/serum',
+      landingPath: '/serum',
+      adPlatform: 'meta',
+      attrSource: 'direct_ad',
+      tokenType: 'fbclid',
+      utmSource: 'meta',
+      utmMedium: 'paid_social',
+      utmCampaign: 'spring_retarget',
+      refererHost: 'facebook.com',
+      clicks: 36,
+      sales: 5,
+      avgCents: 6800,
+      fbclid: 'IwAR_sample_meta_1',
+      gclid: '',
+      ttclid: '',
+    },
+    {
+      linkId: 'dir_goog0001',
+      slug: 'direct:google:serum_high_intent',
+      url: 'https://demo-store.example/bundle',
+      landingPath: '/bundle',
+      adPlatform: 'google',
+      attrSource: 'direct_ad',
+      tokenType: 'gclid',
+      utmSource: 'google',
+      utmMedium: 'cpc',
+      utmCampaign: 'serum_high_intent',
+      refererHost: 'google.com',
+      clicks: 24,
+      sales: 3,
+      avgCents: 8400,
+      fbclid: '',
+      gclid: 'CjwK_sample_google_1',
+      ttclid: '',
+    },
+    {
+      linkId: 'dir_mail0001',
+      slug: 'direct:email:welcome_flow',
+      url: 'https://demo-store.example/starter',
+      landingPath: '/starter',
+      adPlatform: 'email',
+      attrSource: 'direct_email',
+      tokenType: 'utm',
+      utmSource: 'klaviyo',
+      utmMedium: 'email',
+      utmCampaign: 'welcome_flow',
+      refererHost: '',
+      clicks: 18,
+      sales: 2,
+      avgCents: 5400,
+      fbclid: '',
+      gclid: '',
+      ttclid: '',
+    },
+    {
+      linkId: 'dir_ai000001',
+      slug: 'direct:ai:chatgpt.com',
+      url: 'https://demo-store.example/serum',
+      landingPath: '/serum',
+      adPlatform: 'ai',
+      attrSource: 'direct_ai',
+      tokenType: 'referrer',
+      utmSource: 'chatgpt.com',
+      utmMedium: 'ai_referral',
+      utmCampaign: '',
+      refererHost: 'chatgpt.com',
+      clicks: 11,
+      sales: 1,
+      avgCents: 7200,
+      fbclid: '',
+      gclid: '',
+      ttclid: '',
+    },
+  ];
+  const nowMs = Date.now();
+  for (const ds of directSeeds) {
+    for (let i = 0; i < ds.clicks; i += 1) {
+      const clickTs = new Date(nowMs - ((i * 19 + 3) % 27) * 86_400_000 - (i % 9) * 3_600_000).toISOString();
+      const clickId = `dir_seed_${ds.adPlatform}_${i}`;
+      const isMobile = i % 3 !== 0;
+      sql.exec(
+        `INSERT INTO events (
+          id, event_type, link_id, slug, url, timestamp, country, region, city, continent,
+          device, browser, os, referer, referer_url, qr, utm_source, utm_medium, utm_campaign,
+          utm_content, utm_term, attribution_source, ad_platform, click_token_type,
+          fbclid, gclid, ttclid, landing_path, referrer_host,
+          colo, latency_ms, route_reason, customer_id, event_name, sale_amount_cents, click_id
+        ) VALUES (?, 'click', ?, ?, ?, ?, 'US', 'CA', 'Los Angeles', 'NA', ?, ?, ?, ?, '', 0, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, 'LAX', 1, ?, '', '', 0, ?)`,
+        `evt_${generateRandomSlug(10)}`,
+        ds.linkId,
+        ds.slug,
+        ds.url,
+        clickTs,
+        isMobile ? 'Mobile' : 'Desktop',
+        isMobile ? 'Safari' : 'Chrome',
+        isMobile ? 'iOS' : 'macOS',
+        ds.refererHost || ds.adPlatform,
+        ds.utmSource,
+        ds.utmMedium,
+        ds.utmCampaign,
+        ds.attrSource,
+        ds.adPlatform,
+        ds.tokenType,
+        ds.fbclid,
+        ds.gclid,
+        ds.ttclid,
+        ds.landingPath,
+        ds.refererHost,
+        ds.attrSource,
+        clickId,
+      );
+      totalEvents += 1;
+
+      if (i < ds.sales) {
+        const saleTs = new Date(new Date(clickTs).getTime() + 4 * 3_600_000).toISOString();
+        const saleEventId = `evt_${generateRandomSlug(10)}`;
+        const custId = `dir_cust_${ds.adPlatform}_${i}`;
+        const taxCents = Math.round(ds.avgCents * 0.08);
+        const grossCents = ds.avgCents + taxCents;
+        const orderId = `shp_dir_${ds.adPlatform}_${i}`;
+        sql.exec(
+          `INSERT INTO events (
+            id, event_type, link_id, slug, url, timestamp, country, region, city, continent,
+            device, browser, os, referer, referer_url, qr, utm_source, utm_medium, utm_campaign,
+            utm_content, utm_term, attribution_source, ad_platform, click_token_type,
+            fbclid, gclid, ttclid, landing_path, referrer_host,
+            colo, latency_ms, route_reason, customer_id, event_name, sale_amount_cents,
+            click_id, invoice_id, payment_processor, sale_status, currency, tax_cents
+          ) VALUES (?, 'sale', ?, ?, ?, ?, 'US', 'CA', 'Los Angeles', 'NA', ?, ?, ?, ?, '', 0, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, 'LAX', 2, ?, ?, 'Shopify Order Paid', ?, ?, ?, 'shopify', 'paid', 'usd', ?)`,
+          saleEventId,
+          ds.linkId,
+          ds.slug,
+          ds.url,
+          saleTs,
+          isMobile ? 'Mobile' : 'Desktop',
+          isMobile ? 'Safari' : 'Chrome',
+          isMobile ? 'iOS' : 'macOS',
+          ds.refererHost || ds.adPlatform,
+          ds.utmSource,
+          ds.utmMedium,
+          ds.utmCampaign,
+          ds.attrSource,
+          ds.adPlatform,
+          ds.tokenType,
+          ds.fbclid,
+          ds.gclid,
+          ds.ttclid,
+          ds.landingPath,
+          ds.refererHost,
+          ds.attrSource,
+          custId,
+          ds.avgCents,
+          clickId,
+          orderId,
+          taxCents,
+        );
+        sql.exec(
+          `INSERT INTO sales_records (
+            id, event_id, link_id, slug, customer_id, stripe_customer_id, click_id,
+            invoice_id, charge_id, payment_intent_id, checkout_session_id,
+            payment_processor, shopify_order_id, currency,
+            gross_amount_cents, tax_cents, net_amount_cents, refunded_cents, effective_cents,
+            status, attribution_source, ad_platform, fbclid, gclid, ttclid, metadata_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, '', ?, ?, '', '', '', 'shopify', ?, 'usd', ?, ?, ?, 0, ?, 'paid', ?, ?, ?, ?, ?, '{}', ?, ?)`,
+          `sal_${generateRandomSlug(10)}`,
+          saleEventId,
+          ds.linkId,
+          ds.slug,
+          custId,
+          clickId,
+          orderId,
+          orderId,
+          grossCents,
+          taxCents,
+          ds.avgCents,
+          ds.avgCents,
+          ds.attrSource,
+          ds.adPlatform,
+          ds.fbclid,
+          ds.gclid,
+          ds.ttclid,
+          saleTs,
+          saleTs,
+        );
+        totalEvents += 1;
+      }
+    }
+  }
+
   return { links: SEED_PLAN.links.length + 1, events: totalEvents };
 }

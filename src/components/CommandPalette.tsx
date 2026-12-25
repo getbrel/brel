@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
   BarChart3,
-  Bot,
   Compass,
   CreditCard,
-  FolderHeart,
-  Globe,
-  Link2,
+  Home,
+  Megaphone,
+  PlugZap,
   Plus,
   Search,
   Settings,
+  Users,
 } from 'lucide-react';
 import type { ShortLinkRecord } from '../api.js';
 import type { AccountTab } from './AccountMenu.js';
@@ -48,13 +48,11 @@ export function CommandPalette({
       ...(onOpenAccount
         ? [{ id: 'act-settings', label: 'Account & Preferences', hint: 'Account', icon: <Settings size={15} />, run: () => { onClose(); onOpenAccount('settings'); } }]
         : []),
-      { id: 'nav-engagement', label: 'Go to Overview', hint: 'Overview', icon: <BarChart3 size={15} />, run: () => { onNavigate('engagement', 'overview'); onClose(); } },
-      { id: 'nav-links', label: 'Go to Links', hint: 'Links', icon: <Link2 size={15} />, run: () => { onNavigate('links'); onClose(); } },
-      { id: 'nav-domains', label: 'Go to Domains', hint: 'Domains', icon: <Globe size={15} />, run: () => { onNavigate('domains'); onClose(); } },
-      { id: 'nav-sales', label: 'Go to Sales (Shopify & Stripe)', hint: 'Sales', icon: <CreditCard size={15} />, run: () => { onNavigate('conversions'); onClose(); } },
-      { id: 'nav-agents', label: 'Go to Copilot', hint: 'Copilot', icon: <Bot size={15} />, run: () => { onNavigate('agents'); onClose(); } },
+      { id: 'nav-home', label: 'Go to Home', hint: 'Home', icon: <Home size={15} />, run: () => { onNavigate('home', 'overview'); onClose(); } },
+      { id: 'nav-partners', label: 'Go to Partners', hint: 'Partners', icon: <Users size={15} />, run: () => { onNavigate('partners'); onClose(); } },
+      { id: 'nav-campaigns', label: 'Go to Campaigns', hint: 'Ads & Links', icon: <Megaphone size={15} />, run: () => { onNavigate('campaigns'); onClose(); } },
+      { id: 'nav-connections', label: 'Go to Connections', hint: 'Shopify, Stripe, Domains', icon: <PlugZap size={15} />, run: () => { onNavigate('connections'); onClose(); } },
       { id: 'nav-billing', label: 'Go to Plan & Billing', hint: 'Billing', icon: <CreditCard size={15} />, run: () => { onNavigate('billing'); onClose(); } },
-      { id: 'nav-library', label: 'Manage Folders & Labels', hint: 'Folders', icon: <FolderHeart size={15} />, run: () => { onNavigate('library'); onClose(); } },
       ...links.slice(0, 6).map((l) => ({
         id: `lnk-${l.id}`,
         label: `Sales for ${l.key} (${l.clicks} clicks)`,
