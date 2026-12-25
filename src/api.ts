@@ -21,6 +21,7 @@ import type {
   HijackResolution,
   MfaStatusResponse,
   OAuthProvidersInfo,
+  PartnerCodeAttributionMode,
   PartnerCommissionRecord,
   PartnerCommissionStatus,
   PartnerCommissionType,
@@ -68,6 +69,7 @@ export type {
   HijackResolution,
   MfaStatusResponse,
   OAuthProvidersInfo,
+  PartnerCodeAttributionMode,
   PartnerCommissionRecord,
   PartnerCommissionStatus,
   PartnerCommissionType,
@@ -960,6 +962,7 @@ export async function createPartner(payload: {
   url?: string;
   slug?: string;
   promoCode?: string;
+  codeAttributionMode?: PartnerCodeAttributionMode;
   commissionType: PartnerCommissionType;
   commissionBps: number;
   commissionFlatCents: number;
@@ -991,6 +994,7 @@ export async function updatePartner(
     commissionFlatCents: number;
     holdDays: number;
     promoCode: string;
+    codeAttributionMode: PartnerCodeAttributionMode;
     payoutMethod: PartnerPayoutRail;
     payoutRecipient: string;
   }>,

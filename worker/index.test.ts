@@ -4097,7 +4097,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(o1Res.status).toBe(200);
 
-    // No-click coupon order ($80 net -> $12 held_fraud + hijack flag)
+    // Organic code-only MAYA15 order ($80 net -> $12 passes through to cleared by default allow_code_only)
     const order2Raw = JSON.stringify({
       id: 90102,
       subtotal_price: '80.00',
@@ -4122,18 +4122,67 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(o2Res.status).toBe(200);
 
+    // Record direct Meta Paid click, then apply MAYA15 at checkout ($80 net -> $12 held as paid_channel_hijack)
+    const siteCfgRes = await app.request('/api/integrations/stripe', { headers: { Cookie: cookie } }, env);
+    const siteCfg = ((await siteCfgRes.json()) as { config: { sitePixelToken: string } }).config;
+    const metaClickRes = await app.request(
+      `/api/pixel/site/${siteCfg.sitePixelToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clickId: 'dir_meta_hijack_01',
+          url: 'https://shop.example/serum?fbclid=fb_test_123',
+        }),
+      },
+      env,
+    );
+    expect(((await metaClickRes.json()) as { recorded: boolean }).recorded).toBe(true);
+
+    const order3Raw = JSON.stringify({
+      id: 90103,
+      subtotal_price: '80.00',
+      total_tax: '0.00',
+      total_price: '80.00',
+      currency: 'USD',
+      custom_attributes: [{ name: '_brel_id', value: 'dir_meta_hijack_01' }],
+      discount_codes: [{ code: 'MAYA15' }],
+      customer: { id: 77703 },
+    });
+    const o3Res = await app.request(
+      `/webhooks/shopify/${shopCfg.webhookToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Hmac-Sha256': await signShopify(order3Raw),
+        },
+        body: order3Raw,
+      },
+      env,
+    );
+    expect(o3Res.status).toBe(200);
+
     let dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as {
-      partners: Array<{ id: string; clearedCents: number; heldFraudCents: number; openFlagsCount: number; paidYtdCents: number }>;
+      partners: Array<{ id: string; clearedCents: number; heldFraudCents: number; openFlagsCount: number; paidYtdCents: number; codeAttributionMode: string }>;
       flags: Array<{ id: string; reason: string; resolution: string; savedCents: number }>;
       summary: { cashProtectedCents: number; openFlagsCount: number };
     };
     const maya = dash.partners.find((p) => p.id === created.partner.id)!;
-    expect(maya.clearedCents).toBe(1500);
+    expect(maya.codeAttributionMode).toBe('allow_code_only');
+    expect(maya.clearedCents).toBe(2700);
     expect(maya.heldFraudCents).toBe(1200);
     expect(maya.openFlagsCount).toBe(1);
-    expect(dash.flags[0]!.reason).toBe('coupon_no_click');
+    expect(dash.flags[0]!.reason).toBe('paid_channel_hijack');
 
-    // Dismiss the flag -> releases $12 commission (total cleared = $27)
+    // Creator portal never exposes held_fraud commissions
+    const portalAfterHijack = (await (
+      await app.request(`/api/public/partner/${created.partner.portalToken}`, {}, env)
+    ).json()) as { recentCommissions: Array<{ status: string }> };
+    expect(portalAfterHijack.recentCommissions.some((c) => c.status === 'held_fraud')).toBe(false);
+
+    // Dismiss the paid_channel_hijack flag -> releases $12 commission (total cleared = $39)
     const flagId = dash.flags[0]!.id;
     const relRes = await app.request(
       `/api/partners/flags/${flagId}/resolve`,
@@ -4146,7 +4195,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(relRes.status).toBe(200);
 
-    // Full Shopify refund on order 90101 -> claws back $15 automatically
+    // Full Shopify refund on order 90101 -> claws back $15 automatically (total cleared = $24)
     const refRaw = JSON.stringify({
       id: 99001,
       order_id: 90101,
@@ -4168,7 +4217,7 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(refRes.status).toBe(200);
 
     dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as typeof dash;
-    expect(dash.partners.find((p) => p.id === created.partner.id)!.clearedCents).toBe(1200);
+    expect(dash.partners.find((p) => p.id === created.partner.id)!.clearedCents).toBe(2400);
     expect(dash.flags.some((f) => f.reason === 'refund_clawback' && f.savedCents === 1500)).toBe(true);
 
     // Draft payout batch & mark paid + verify 1099 CSV download
@@ -4183,8 +4232,8 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     );
     expect(batchRes.status).toBe(201);
     const batchData = (await batchRes.json()) as { batch: { id: string; totalCents: number }; csv: string };
-    expect(batchData.batch.totalCents).toBe(1200);
-    expect(batchData.csv).toContain('12.00');
+    expect(batchData.batch.totalCents).toBe(2400);
+    expect(batchData.csv).toContain('24.00');
 
     const paidRes = await app.request(
       `/api/payouts/batches/${batchData.batch.id}/mark-paid`,
@@ -4197,7 +4246,78 @@ describe('Brel Worker & SQLite Durable Object API', () => {
     expect(taxCsvRes.status).toBe(200);
     const taxCsv = await taxCsvRes.text();
     expect(taxCsv).toContain('Maya Lin');
-    expect(taxCsv).toContain('12.00');
+    expect(taxCsv).toContain('24.00');
+
+    // Strict require_click partner flags no-click coupon orders as coupon_no_click and dismissing releases it
+    const strictRes = await app.request(
+      '/api/partners',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          displayName: 'Kai Strict',
+          handle: '@kai',
+          email: 'kai@example.com',
+          country: 'US',
+          url: 'https://shop.example/serum',
+          slug: 'kai-strict',
+          promoCode: 'KAI10',
+          codeAttributionMode: 'require_click',
+          commissionType: 'percent',
+          commissionBps: 1000,
+          holdDays: 0,
+          payoutMethod: 'wise',
+        }),
+      },
+      env,
+    );
+    expect(strictRes.status).toBe(201);
+    const strictCreated = (await strictRes.json()) as { partner: { id: string; codeAttributionMode: string } };
+    expect(strictCreated.partner.codeAttributionMode).toBe('require_click');
+
+    const order4Raw = JSON.stringify({
+      id: 90104,
+      subtotal_price: '50.00',
+      total_tax: '0.00',
+      total_price: '50.00',
+      currency: 'USD',
+      discount_codes: [{ code: 'KAI10' }],
+      customer: { id: 77704 },
+    });
+    const o4Res = await app.request(
+      `/webhooks/shopify/${shopCfg.webhookToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Topic': 'orders/paid',
+          'X-Shopify-Hmac-Sha256': await signShopify(order4Raw),
+        },
+        body: order4Raw,
+      },
+      env,
+    );
+    expect(o4Res.status).toBe(200);
+
+    dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as typeof dash;
+    const kai = dash.partners.find((p) => p.id === strictCreated.partner.id)!;
+    expect(kai.heldFraudCents).toBe(500);
+    expect(kai.clearedCents).toBe(0);
+    const strictFlag = dash.flags.find((f) => f.reason === 'coupon_no_click' && f.resolution === 'open');
+    expect(strictFlag).toBeTruthy();
+
+    const relStrict = await app.request(
+      `/api/partners/flags/${strictFlag!.id}/resolve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ resolution: 'dismissed' }),
+      },
+      env,
+    );
+    expect(relStrict.status).toBe(200);
+    dash = (await (await app.request('/api/partners', { headers: { Cookie: cookie } }, env)).json()) as typeof dash;
+    expect(dash.partners.find((p) => p.id === strictCreated.partner.id)!.clearedCents).toBe(500);
 
     // MCP partner tools work with agent bearer token
     const keyRes = await app.request(

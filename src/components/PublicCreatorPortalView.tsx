@@ -65,6 +65,8 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
     );
   }
 
+  const visibleCommissions = data.recentCommissions.filter((c) => c.status !== 'held_fraud');
+
   return (
     <div className="public-report-shell" id="creator-portal-page">
       <div className="public-report-container">
@@ -151,9 +153,6 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
           )}
           <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             {data.totals.clicks.toLocaleString()} link clicks · {data.totals.orders.toLocaleString()} kept orders
-            {data.totals.blockedHijacksCount > 0
-              ? ` · ${data.totals.blockedHijacksCount} suspicious code use(s) blocked automatically`
-              : ''}
           </div>
         </section>
 
@@ -162,7 +161,7 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
             <strong style={{ fontSize: 14 }}>Recent Commissions</strong>
             <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>No shopper personal data shown</span>
           </div>
-          {data.recentCommissions.length === 0 ? (
+          {visibleCommissions.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--ink-muted)' }}>No commissions recorded yet.</div>
           ) : (
             <>
@@ -177,7 +176,7 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
                   </tr>
                 </thead>
                 <tbody>
-                  {data.recentCommissions.map((c) => {
+                  {visibleCommissions.map((c) => {
                     const pill = statusPill(c.status);
                     return (
                       <tr key={c.id}>
@@ -192,7 +191,7 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
                 </tbody>
               </table>
               <div className="v2-mobile-cards">
-                {data.recentCommissions.map((c) => {
+                {visibleCommissions.map((c) => {
                   const pill = statusPill(c.status);
                   return (
                     <div key={c.id} className="v2-mobile-card" style={{ cursor: 'default' }}>

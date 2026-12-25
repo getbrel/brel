@@ -18,6 +18,7 @@ import type {
   HijackFlagRecord,
   HijackReason,
   HijackResolution,
+  PartnerCodeAttributionMode,
   PartnerCommissionRecord,
   PartnerCommissionStatus,
   PartnerCommissionType,
@@ -704,6 +705,7 @@ export class LinkWorkspaceDO {
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_link ON partners(link_id)`);
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_promo ON partners(promo_code)`);
     this.state.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_partners_portal ON partners(portal_token)`);
+    this.ensureColumn('partners', 'code_attribution_mode', "TEXT NOT NULL DEFAULT 'allow_code_only'");
 
     this.state.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS partner_commissions (
@@ -1777,11 +1779,35 @@ export class LinkWorkspaceDO {
     if (!isDirect) {
       this.recalculateLinkConversionTotals(params.link.id);
     }
+    let conflictingChannel = '';
+    if (isDirect || inheritedDirect?.attributionSource?.startsWith('direct_')) {
+      const plat = (inheritedDirect?.adPlatform || '').toLowerCase();
+      const med = (inheritedDirect?.utmMedium || '').toLowerCase();
+      if (plat === 'meta') conflictingChannel = 'Meta Paid';
+      else if (plat === 'google') conflictingChannel = 'Google Paid';
+      else if (plat === 'tiktok') conflictingChannel = 'TikTok Paid';
+      else if (plat === 'microsoft') conflictingChannel = 'Microsoft Paid';
+      else if (
+        plat === 'email' ||
+        inheritedDirect?.attributionSource === 'direct_email' ||
+        /^(email|sms|newsletter)$/i.test(med)
+      ) {
+        conflictingChannel = 'Email / SMS campaign';
+      } else if (
+        inheritedDirect?.attributionSource === 'direct_ad' ||
+        /^(cpc|ppc|paid|paid_social|paid-social|paidsocial|cpm|display|shopping)$/i.test(med)
+      ) {
+        conflictingChannel = 'Paid Ad';
+      }
+    }
+
     if (params.eventType === 'sale' && saleRecordId) {
       this.evaluatePartnerCommissionForSale({
         saleRecordId,
         orderId: params.shopifyOrderId || invoiceId || params.checkoutSessionId || saleRecordId,
         linkId: params.link.id,
+        isDirect,
+        conflictingChannel,
         promoCode: params.promoCode ?? '',
         attributionSource: finalAttrSource,
         netCents: params.netCents,
@@ -1811,6 +1837,8 @@ export class LinkWorkspaceDO {
     saleRecordId: string;
     orderId: string;
     linkId: string;
+    isDirect?: boolean;
+    conflictingChannel?: string;
     promoCode: string;
     attributionSource: string;
     netCents: number;
@@ -1857,11 +1885,13 @@ export class LinkWorkspaceDO {
     const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
 
     let hasMatchingClickIn30Days = false;
-    if (params.resolvedClickId) {
+    const partnerLinkId = String(partnerRow.link_id ?? '');
+    if (params.resolvedClickId && partnerLinkId) {
       const clickHit = this.state.storage.sql
         .exec(
-          `SELECT id FROM events WHERE click_id = ? AND event_type = 'click' AND timestamp >= ? LIMIT 1`,
+          `SELECT id FROM events WHERE click_id = ? AND link_id = ? AND event_type = 'click' AND timestamp >= ? LIMIT 1`,
           params.resolvedClickId,
+          partnerLinkId,
           cutoff30d,
         )
         .toArray()[0];
@@ -1901,9 +1931,16 @@ export class LinkWorkspaceDO {
     const selfKeys = parseJsonSafe<string[]>(String(partnerRow.self_buyer_keys_json ?? '[]'), []);
     const recent7dPromoOnlyOrders =
       (Number(promoOrdersRow?.cnt) || 0) + (isPromoOnlyAttribution(params.attributionSource) ? 0 : 0);
+    const codeAttributionMode: PartnerCodeAttributionMode =
+      partnerRow.code_attribution_mode === 'require_click' ? 'require_click' : 'allow_code_only';
+    const conflictingChannel =
+      params.linkId !== linkId || params.isDirect ? params.conflictingChannel || '' : '';
     const hijack = evaluateHijackRules({
       attributionSource: params.attributionSource,
       hasMatchingClickIn30Days,
+      codeAttributionMode,
+      conflictingChannel,
+      promoCode: cleanPromo,
       buyerKeys: params.buyerKeys,
       partnerSelfBuyerKeys: Array.isArray(selfKeys) ? selfKeys : [],
       partnerEmail: String(partnerRow.email ?? ''),
@@ -2108,6 +2145,8 @@ export class LinkWorkspaceDO {
         linkId: String(r.link_id ?? ''),
         linkSlug: linkInfo?.key ?? String(r.slug ?? ''),
         promoCode: String(r.promo_code ?? ''),
+        codeAttributionMode:
+          r.code_attribution_mode === 'require_click' ? 'require_click' : 'allow_code_only',
         payoutMethod: (['wise', 'mercury_ach', 'paypal'].includes(String(r.payout_method))
           ? String(r.payout_method)
           : 'wise') as PartnerPayoutRail,
@@ -3749,7 +3788,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: obj.mode === 'subscription' ? 'Subscription Checkout (Sync)' : 'Stripe Checkout (Sync)',
           grossCents,
           taxCents,
@@ -3801,7 +3840,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: obj.billing_reason === 'subscription_cycle' ? 'Subscription Renewal (Sync)' : 'Invoice Paid (Sync)',
           grossCents,
           taxCents,
@@ -3976,7 +4015,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: obj.mode === 'subscription' ? 'Subscription Checkout' : 'Checkout Completed',
           grossCents,
           taxCents,
@@ -4069,7 +4108,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: billingReason === 'subscription_cycle' ? 'Subscription Renewal' : 'Invoice Paid',
           grossCents,
           taxCents,
@@ -4473,7 +4512,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: 'Shopify Order (Sync)',
           grossCents,
           taxCents,
@@ -4603,7 +4642,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource === 'click_cookie' ? 'shopify_pixel' : attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: 'Shopify Checkout Completed',
           grossCents,
           taxCents,
@@ -4743,7 +4782,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           email: hints.email,
           name: hints.name,
           attributionSource: attr.attributionSource,
-          promoCode: attr.matchedPromoCode,
+          promoCode: attr.matchedPromoCode || hints.promoCodes[0] || null,
           eventName: topic === 'orders/paid' ? 'Shopify Order Paid' : 'Shopify Order Created',
           grossCents,
           taxCents,
@@ -6342,6 +6381,8 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
       const commissionFlatCents = Math.max(0, Math.round(Number(body.commissionFlatCents ?? 0) || 0));
       const holdDays = Math.max(0, Math.min(90, Math.round(Number(body.holdDays ?? 14) || 0)));
       const promoCode = normalizePromoCode(body.promoCode) ?? '';
+      const codeAttributionMode: PartnerCodeAttributionMode =
+        body.codeAttributionMode === 'require_click' ? 'require_click' : 'allow_code_only';
       const payoutMethod: PartnerPayoutRail = ['wise', 'mercury_ach', 'paypal'].includes(String(body.payoutMethod))
         ? (String(body.payoutMethod) as PartnerPayoutRail)
         : 'wise';
@@ -6395,9 +6436,9 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         `INSERT INTO partners (
           id, slug, display_name, handle, email, country, status,
           commission_type, commission_bps, commission_flat_cents, hold_days,
-          link_id, promo_code, payout_method, payout_recipient,
+          link_id, promo_code, code_attribution_mode, payout_method, payout_recipient,
           portal_token, portal_token_hash, self_buyer_keys_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         slug,
         displayName,
@@ -6411,6 +6452,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         holdDays,
         linkId,
         promoCode,
+        codeAttributionMode,
         payoutMethod,
         payoutRecipient,
         portalToken,
@@ -6496,6 +6538,14 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           : Number(existing.hold_days);
       const promoCode =
         body.promoCode !== undefined ? normalizePromoCode(body.promoCode) ?? '' : String(existing.promo_code ?? '');
+      const codeAttributionMode: PartnerCodeAttributionMode =
+        body.codeAttributionMode === 'require_click'
+          ? 'require_click'
+          : body.codeAttributionMode === 'allow_code_only'
+            ? 'allow_code_only'
+            : existing.code_attribution_mode === 'require_click'
+              ? 'require_click'
+              : 'allow_code_only';
       const payoutMethod: PartnerPayoutRail =
         body.payoutMethod && ['wise', 'mercury_ach', 'paypal'].includes(String(body.payoutMethod))
           ? (String(body.payoutMethod) as PartnerPayoutRail)
@@ -6508,7 +6558,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         `UPDATE partners SET
           display_name = ?, handle = ?, email = ?, country = ?, status = ?,
           commission_type = ?, commission_bps = ?, commission_flat_cents = ?, hold_days = ?,
-          promo_code = ?, payout_method = ?, payout_recipient = ?, updated_at = ?
+          promo_code = ?, code_attribution_mode = ?, payout_method = ?, payout_recipient = ?, updated_at = ?
          WHERE id = ?`,
         displayName,
         handle,
@@ -6520,6 +6570,7 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
         commissionFlatCents,
         holdDays,
         promoCode,
+        codeAttributionMode,
         payoutMethod,
         payoutRecipient,
         now,
@@ -6812,7 +6863,10 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
           paidYtdCents,
           blockedHijacksCount: Number(blockedRow?.cnt) || 0,
         },
-        recentCommissions: cRows.slice(0, 20).map((cr) => ({
+        recentCommissions: cRows
+          .filter((cr) => String(cr.status) !== 'held_fraud')
+          .slice(0, 20)
+          .map((cr) => ({
           id: String(cr.id),
           date: String(cr.created_at).slice(0, 10),
           netAmountCents: Number(cr.net_amount_cents) || 0,

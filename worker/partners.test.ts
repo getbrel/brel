@@ -17,7 +17,7 @@ describe('partner commissions and anti-hijack rules', () => {
     expect(computePartnerCommissionCents(0, 'flat', 0, 1200)).toBe(0);
   });
 
-  it('flags self-referral, coupon_no_click, and code_leak_burst deterministically', () => {
+  it('allows organic code-only orders by default and flags paid hijacks, strict no-click, bursts, and self-referrals', () => {
     expect(
       evaluateHijackRules({
         attributionSource: 'shortlink',
@@ -31,10 +31,61 @@ describe('partner commissions and anti-hijack rules', () => {
       }),
     ).toMatchObject({ flagged: true, reason: 'self_referral' });
 
+    // Organic TikTok / podcast code-only buyer passes through by default
     expect(
       evaluateHijackRules({
         attributionSource: 'shopify_discount_code',
         hasMatchingClickIn30Days: false,
+        codeAttributionMode: 'allow_code_only',
+        buyerKeys: ['cus_999'],
+        partnerSelfBuyerKeys: ['cus_1'],
+        partnerEmail: 'maya@example.com',
+        recent7dPromoOnlyOrders: 1,
+        recent7dClickOrders: 4,
+        recent7dLinkClicks: 50,
+      }),
+    ).toEqual({ flagged: false });
+
+    // Paid-ad / email session conflict with no creator link click -> paid_channel_hijack
+    expect(
+      evaluateHijackRules({
+        attributionSource: 'direct_ad',
+        hasMatchingClickIn30Days: false,
+        codeAttributionMode: 'allow_code_only',
+        conflictingChannel: 'Meta Paid',
+        promoCode: 'MAYA15',
+        buyerKeys: ['cus_888'],
+        partnerSelfBuyerKeys: [],
+        partnerEmail: 'maya@example.com',
+        recent7dPromoOnlyOrders: 0,
+        recent7dClickOrders: 4,
+        recent7dLinkClicks: 50,
+      }),
+    ).toMatchObject({ flagged: true, reason: 'paid_channel_hijack' });
+
+    // Paid-ad conflict is ignored when buyer also has a real click on this creator's link
+    expect(
+      evaluateHijackRules({
+        attributionSource: 'direct_ad',
+        hasMatchingClickIn30Days: true,
+        codeAttributionMode: 'allow_code_only',
+        conflictingChannel: 'Meta Paid',
+        promoCode: 'MAYA15',
+        buyerKeys: ['cus_889'],
+        partnerSelfBuyerKeys: [],
+        partnerEmail: 'maya@example.com',
+        recent7dPromoOnlyOrders: 0,
+        recent7dClickOrders: 4,
+        recent7dLinkClicks: 50,
+      }),
+    ).toEqual({ flagged: false });
+
+    // Strict require_click partner flags no-click coupon order as coupon_no_click
+    expect(
+      evaluateHijackRules({
+        attributionSource: 'shopify_discount_code',
+        hasMatchingClickIn30Days: false,
+        codeAttributionMode: 'require_click',
         buyerKeys: ['cus_999'],
         partnerSelfBuyerKeys: ['cus_1'],
         partnerEmail: 'maya@example.com',
@@ -44,10 +95,12 @@ describe('partner commissions and anti-hijack rules', () => {
       }),
     ).toMatchObject({ flagged: true, reason: 'coupon_no_click' });
 
+    // Burst leak spike still flags even in allow_code_only mode
     expect(
       evaluateHijackRules({
         attributionSource: 'stripe_promo_code',
         hasMatchingClickIn30Days: false,
+        codeAttributionMode: 'allow_code_only',
         buyerKeys: ['cus_22'],
         partnerSelfBuyerKeys: [],
         partnerEmail: 'devon@example.com',

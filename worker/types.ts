@@ -492,7 +492,13 @@ export interface EngagementSummary {
 export type PartnerCommissionType = 'percent' | 'flat';
 export type PartnerPayoutRail = 'wise' | 'mercury_ach' | 'paypal';
 export type PartnerCommissionStatus = 'pending' | 'cleared' | 'voided_refund' | 'held_fraud' | 'paid';
-export type HijackReason = 'coupon_no_click' | 'code_leak_burst' | 'self_referral' | 'refund_clawback';
+export type PartnerCodeAttributionMode = 'allow_code_only' | 'require_click';
+export type HijackReason =
+  | 'paid_channel_hijack'
+  | 'coupon_no_click'
+  | 'code_leak_burst'
+  | 'self_referral'
+  | 'refund_clawback';
 export type HijackResolution = 'open' | 'blocked' | 'dismissed';
 
 export interface PartnerRecord {
@@ -510,6 +516,7 @@ export interface PartnerRecord {
   linkId: string;
   linkSlug: string;
   promoCode: string;
+  codeAttributionMode: PartnerCodeAttributionMode;
   payoutMethod: PartnerPayoutRail;
   payoutRecipient: string;
   portalToken: string;

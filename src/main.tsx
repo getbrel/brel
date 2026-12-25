@@ -1,4 +1,5 @@
 import './styles/app.css';
+import './styles/landing.css';
 import { registerPwaServiceWorker } from './pwa/sw-register.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

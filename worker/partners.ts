@@ -1,5 +1,6 @@
 import type {
   HijackReason,
+  PartnerCodeAttributionMode,
   PartnerCommissionType,
   PartnerPayoutRail,
 } from './types.js';
@@ -36,6 +37,9 @@ export function formatCommissionLabel(
 export interface HijackEvaluationInput {
   attributionSource: string;
   hasMatchingClickIn30Days: boolean;
+  codeAttributionMode?: PartnerCodeAttributionMode;
+  conflictingChannel?: string;
+  promoCode?: string;
   buyerKeys: string[];
   partnerSelfBuyerKeys: string[];
   partnerEmail: string;
@@ -77,6 +81,17 @@ export function evaluateHijackRules(input: HijackEvaluationInput): {
     }
   }
 
+  if (input.conflictingChannel && !input.hasMatchingClickIn30Days) {
+    const codeLabel = (input.promoCode || '').trim().toUpperCase();
+    return {
+      flagged: true,
+      reason: 'paid_channel_hijack',
+      details: codeLabel
+        ? `Discount code ${codeLabel} applied on a ${input.conflictingChannel} session with no creator link click in the past 30 days.`
+        : `Discount code applied on a ${input.conflictingChannel} session with no creator link click in the past 30 days.`,
+    };
+  }
+
   const promoOnly = isPromoOnlyAttribution(input.attributionSource);
   if (promoOnly) {
     if (
@@ -92,11 +107,11 @@ export function evaluateHijackRules(input: HijackEvaluationInput): {
       };
     }
 
-    if (!input.hasMatchingClickIn30Days) {
+    if (input.codeAttributionMode === 'require_click' && !input.hasMatchingClickIn30Days) {
       return {
         flagged: true,
         reason: 'coupon_no_click',
-        details: 'Discount code used at checkout with no link click in the past 30 days.',
+        details: 'Discount code used at checkout with no link click in the past 30 days (strict link-required mode).',
       };
     }
   }

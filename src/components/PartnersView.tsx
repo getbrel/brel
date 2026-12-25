@@ -19,6 +19,7 @@ import {
   resolveHijackFlag,
   updatePartner,
   type HijackReason,
+  type PartnerCodeAttributionMode,
   type PartnerCommissionType,
   type PartnerPayoutRail,
   type PartnerRecord,
@@ -39,6 +40,7 @@ interface PartnersViewProps {
 export type PartnerFilter = 'all' | 'ready' | 'flagged' | 'paused';
 
 const REASON_LABELS: Record<HijackReason, string> = {
+  paid_channel_hijack: 'Paid ad / email hijack',
   coupon_no_click: 'No-click coupon order',
   code_leak_burst: 'Code leak spike',
   self_referral: 'Self-referral',
@@ -92,6 +94,8 @@ export function PartnersView({
   const [url, setUrl] = useState('');
   const [slug, setSlug] = useState('');
   const [promoCode, setPromoCode] = useState('');
+  const [codeAttributionMode, setCodeAttributionMode] =
+    useState<PartnerCodeAttributionMode>('allow_code_only');
   const [commissionType, setCommissionType] = useState<PartnerCommissionType>('percent');
   const [commissionPct, setCommissionPct] = useState('15');
   const [commissionFlat, setCommissionFlat] = useState('15');
@@ -142,6 +146,7 @@ export function PartnersView({
     setUrl('');
     setSlug('');
     setPromoCode('');
+    setCodeAttributionMode('allow_code_only');
     setCommissionType('percent');
     setCommissionPct('15');
     setCommissionFlat('15');
@@ -161,6 +166,7 @@ export function PartnersView({
     setUrl('');
     setSlug(p.linkSlug);
     setPromoCode(p.promoCode);
+    setCodeAttributionMode(p.codeAttributionMode || 'allow_code_only');
     setCommissionType(p.commissionType);
     setCommissionPct(String(p.commissionBps / 100));
     setCommissionFlat(String(p.commissionFlatCents / 100));
@@ -191,6 +197,7 @@ export function PartnersView({
           commissionFlatCents: flatCents,
           holdDays: holds,
           promoCode: promoCode.trim().toUpperCase(),
+          codeAttributionMode,
           payoutMethod,
           payoutRecipient: payoutRecipient.trim() || email.trim(),
         });
@@ -204,6 +211,7 @@ export function PartnersView({
           url: url.trim() || undefined,
           slug: slug.trim() || undefined,
           promoCode: promoCode.trim().toUpperCase() || undefined,
+          codeAttributionMode,
           commissionType,
           commissionBps: bps,
           commissionFlatCents: flatCents,
@@ -591,6 +599,26 @@ export function PartnersView({
                   <label className="field-label" htmlFor="prt-hold">Refund hold (days)</label>
                   <input id="prt-hold" className="input mono" type="number" min={0} max={90} value={holdDays} onChange={(e) => setHoldDays(e.target.value)} />
                 </div>
+              </div>
+              <div className="field-group">
+                <label className="field-label" htmlFor="prt-code-mode">
+                  Code-only orders (no link click)
+                </label>
+                <select
+                  id="prt-code-mode"
+                  className="select"
+                  value={codeAttributionMode}
+                  onChange={(e) =>
+                    setCodeAttributionMode(e.target.value as PartnerCodeAttributionMode)
+                  }
+                >
+                  <option value="allow_code_only">
+                    Allow organic code-only orders (still hold paid ad &amp; email hijacks)
+                  </option>
+                  <option value="require_click">
+                    Require creator link click in past 30 days (strict)
+                  </option>
+                </select>
               </div>
               <div className="form-2col">
                 <div className="field-group">
