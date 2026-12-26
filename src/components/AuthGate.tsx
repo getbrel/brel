@@ -1,6 +1,6 @@
 import { startAuthentication } from '@simplewebauthn/browser';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, Check, Fingerprint, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, Check, Fingerprint, Play, ShieldCheck, X } from 'lucide-react';
 import {
   beginPasskeyAuth,
   finishPasskeyAuth,
@@ -55,7 +55,7 @@ const INTEGRATIONS = [
   'Meta CAPI',
   'Google Ads',
   'Wise & PayPal CSV',
-  'Shopify',
+  '2026 1099-NEC',
 ];
 
 export function AuthGate({
@@ -81,6 +81,7 @@ export function AuthGate({
     if (typeof window === 'undefined') return false;
     return window.location.pathname === '/login' || window.location.pathname === '/signup';
   });
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [heroEmail, setHeroEmail] = useState('');
   const [billingCycle, setBillingCycle] = useState<'yearly' | 'monthly'>('yearly');
 
@@ -150,15 +151,18 @@ export function AuthGate({
     };
   }, []);
 
-  // Close auth modal on Escape
+  // Close auth or walkthrough modal on Escape
   useEffect(() => {
-    if (!authModalOpen) return;
+    if (!authModalOpen && !walkthroughOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAuthModalOpen(false);
+      if (e.key === 'Escape') {
+        setAuthModalOpen(false);
+        setWalkthroughOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [authModalOpen]);
+  }, [authModalOpen, walkthroughOpen]);
 
   // Explicit Turnstile mount / cleanup across inline <-> modal switching
   useEffect(() => {
@@ -580,6 +584,16 @@ export function AuthGate({
 
   return (
     <div ref={rootRef} className="lp-root">
+      {/* Founding 25 Lock-In Ribbon */}
+      <div className="lp-founding-bar">
+        <span>
+          Founding 25 Lock-In: Lock $24/mo forever
+          <span className="lp-hide-mobile"> before Pro moves to $49/mo</span>
+          {' '}· 25 spots
+        </span>
+        <a href="#pricing">Claim spot</a>
+      </div>
+
       {/* Act 1: Sticky Glass Navigation */}
       <header className="lp-nav-wrap">
         <div className="lp-container lp-nav">
@@ -592,6 +606,7 @@ export function AuthGate({
             <a href="#story">How it works</a>
             <a href="#calculator">Savings</a>
             <a href="#pricing">Pricing</a>
+            <a href="/docs">Docs</a>
           </nav>
 
           <div className="lp-nav-actions">
@@ -653,7 +668,21 @@ export function AuthGate({
               </button>
             </form>
 
-            <p className="lp-hero-trust mono">14-day free trial ($0 today) · Cancel in 1 click</p>
+            <div className="lp-hero-trust-row">
+              <p className="lp-hero-trust mono">14-day free trial ($0 today) · Cancel in 1 click</p>
+              <button
+                id="hero-walkthrough-btn"
+                type="button"
+                className="lp-walkthrough-btn"
+                onClick={() => setWalkthroughOpen(true)}
+              >
+                <Play size={11} />
+                <span>90s Stripe setup</span>
+              </button>
+            </div>
+            <p className="lp-fit-note">
+              Built for curated programs (3 to 40 partners) paying via Wise, PayPal, or bank ACH CSV.
+            </p>
 
             <HeroStage />
           </div>
@@ -715,14 +744,19 @@ export function AuthGate({
               <article className="lp-price-card featured" data-reveal>
                 <div className="lp-price-top">
                   <strong>Pro</strong>
-                  <span className="lp-pop-pill">Most popular</span>
+                  <span className="lp-pop-pill">Founding 25 Lock-In</span>
                 </div>
                 <div className="lp-price-num">
                   <span id="price-pro-amt" className="mono">
                     {billingCycle === 'yearly' ? '$24' : '$29'}
                   </span>
+                  <s className="lp-price-strike mono">
+                    {billingCycle === 'yearly' ? '$39' : '$49'}
+                  </s>
                   <small>
-                    {billingCycle === 'yearly' ? '/mo billed yearly ($288/yr)' : '/mo billed monthly'}
+                    {billingCycle === 'yearly'
+                      ? '/mo forever ($288/yr · standard $39/mo)'
+                      : '/mo forever (standard $49/mo)'}
                   </small>
                 </div>
                 <p className="lp-price-desc">For SaaS apps, AI tools, paid communities, and digital products running affiliates on Stripe.</p>
@@ -745,12 +779,15 @@ export function AuthGate({
               <article className="lp-price-card" data-reveal>
                 <div className="lp-price-top">
                   <strong>Studio</strong>
-                  <span className="lp-muted-pill">Teams &amp; high spend</span>
+                  <span className="lp-muted-pill">Ads &amp; High Volume</span>
                 </div>
                 <div className="lp-price-num">
                   <span id="price-studio-amt" className="mono">
                     {billingCycle === 'yearly' ? '$65' : '$79'}
                   </span>
+                  <s className="lp-price-strike mono">
+                    {billingCycle === 'yearly' ? '$79' : '$99'}
+                  </s>
                   <small>
                     {billingCycle === 'yearly' ? '/mo billed yearly ($780/yr)' : '/mo billed monthly'}
                   </small>
@@ -798,8 +835,11 @@ export function AuthGate({
               <ul className="lp-closing-checks">
                 <li><Check size={15} /> Works with Stripe Checkout, Billing, and Payment Links</li>
                 <li><Check size={15} /> Unlimited affiliates and partner revenue · 0% Brel payout fee</li>
-                <li><Check size={15} /> Built in Ontario, Canada · support@getbrel.com</li>
+                <li><Check size={15} /> Built in Ontario, Canada by Hafeez Haq · support@getbrel.com</li>
               </ul>
+              <p className="lp-founder-note">
+                Reply to your welcome email and I will help connect your Stripe key personally.
+              </p>
             </div>
 
             <div className="lp-closing-dock">
@@ -831,12 +871,85 @@ export function AuthGate({
             <span className="mono">getbrel.com</span>
           </div>
           <nav className="lp-footer-links" aria-label="Footer">
+            <a href="/docs">Docs</a>
+            <a href="/vs/rewardful">vs Rewardful</a>
+            <a href="/vs/tolt">vs Tolt</a>
+            <a href="/vs/dub">vs Dub</a>
             <a href="/terms">Terms</a>
             <a href="/privacy">Privacy</a>
             <a href="mailto:support@getbrel.com">support@getbrel.com</a>
           </nav>
         </div>
       </footer>
+
+      {/* 90-Second Stripe Setup Walkthrough Modal */}
+      {walkthroughOpen && (
+        <div
+          id="lp-walkthrough-modal"
+          className="lp-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="90-second Stripe setup overview"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setWalkthroughOpen(false);
+          }}
+        >
+          <div className="lp-modal-panel lp-auth-card">
+            <button
+              type="button"
+              className="lp-modal-close"
+              aria-label="Close walkthrough overview"
+              onClick={() => setWalkthroughOpen(false)}
+            >
+              <X size={18} />
+            </button>
+            <div className="lp-auth-header">
+              <h2>90-second Stripe setup</h2>
+              <p>Connect Stripe read-only before adding a card. Live walkthrough video coming at launch.</p>
+            </div>
+            <div className="lp-walkthrough-list">
+              <div className="lp-walkthrough-item">
+                <span className="lp-wt-time mono">0:00</span>
+                <div>
+                  <strong>Paste read-only Stripe Restricted Key</strong>
+                  <p>5 read permissions pre-checked in Stripe. Never touches payouts or customer cards.</p>
+                </div>
+              </div>
+              <div className="lp-walkthrough-item">
+                <span className="lp-wt-time mono">0:32</span>
+                <div>
+                  <strong>Add partner link + Hijack Guard</strong>
+                  <p>Organic YouTube and podcast codes pass through. Paid-ad conflicts hold for review.</p>
+                </div>
+              </div>
+              <div className="lp-walkthrough-item">
+                <span className="lp-wt-time mono">1:05</span>
+                <div>
+                  <strong>Export Wise, PayPal, or bank ACH CSV</strong>
+                  <p>Pull cleared balances plus your 2026 $2,000 1099-NEC summary with $0 Brel markup.</p>
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="lp-btn-primary"
+                style={{ flex: '1 1 180px' }}
+                onClick={() => {
+                  setWalkthroughOpen(false);
+                  openAuth('signup', heroEmail);
+                }}
+              >
+                <span>Start 14-day trial</span>
+                <ArrowRight size={15} />
+              </button>
+              <a href="/docs" className="lp-btn-secondary">
+                Read /docs
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Frosted-Glass Auth Modal (mounts single authCardElement when triggered) */}
       {authModalOpen && (

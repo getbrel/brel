@@ -211,6 +211,32 @@ export function PublicCreatorPortalView({ token }: PublicCreatorPortalViewProps)
             </>
           )}
         </section>
+
+        <footer
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            paddingTop: 10,
+            borderTop: '1px solid var(--line)',
+            fontSize: 12.5,
+            color: 'var(--ink-muted)',
+          }}
+        >
+          <span>Read-only partner view · Zero customer PII</span>
+          <a
+            id="portal-brel-ref"
+            href="https://getbrel.com/?ref=portal"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="pill-neutral"
+            style={{ textDecoration: 'none', fontWeight: 600, color: 'var(--ink)' }}
+          >
+            Tracked with Brel &rarr;
+          </a>
+        </footer>
       </div>
     </div>
   );

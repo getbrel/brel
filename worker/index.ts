@@ -47,6 +47,7 @@ import {
 import { buildWeeklyDigestEmail, isoWeekKey } from './digest.js';
 import { isEmailTransportConfigured, sendDigestEmail, sendSignInCodeEmail } from './email.js';
 import { getMcpDiscoveryInfo, handleMcpRequest } from './mcp.js';
+import { renderDocsHtml, renderSitemapXml, renderVsComparisonHtml } from './growth-pages.js';
 import { renderPrivacyHtml, renderShopifyHelpHtml, renderTermsHtml } from './legal-pages.js';
 import {
   buildOAuthAuthorizeUrl,
@@ -637,7 +638,19 @@ app.use('*', async (c, next) => {
     });
   }
 
-  // Plane 2: Global Short-Link Host (brel.cc) — redirects only, zero admin/API surface
+function isPublicAppDocPath(path: string): boolean {
+  const clean = path.replace(/\/+$/, '');
+  return (
+    clean === '/privacy' ||
+    clean === '/terms' ||
+    clean === '/docs' ||
+    clean === '/vs/rewardful' ||
+    clean === '/vs/tolt' ||
+    clean === '/vs/dub'
+  );
+}
+
+// Plane 2: Global Short-Link Host (brel.cc) — redirects only, zero admin/API surface
   if (shortHost && host === shortHost) {
     if (
       path.startsWith('/api/') ||
@@ -648,7 +661,7 @@ app.use('*', async (c, next) => {
     ) {
       return c.json({ ok: false, code: 'NOT_FOUND', message: 'Not found on short-link domain.' }, 404);
     }
-    if (path === '/privacy' || path === '/privacy/' || path === '/terms' || path === '/terms/') {
+    if (isPublicAppDocPath(path)) {
       return new Response(null, {
         status: 302,
         headers: {
@@ -713,7 +726,7 @@ app.use('*', async (c, next) => {
       ) {
         return c.json({ ok: false, code: 'NOT_FOUND', message: 'Not found on brand domain.' }, 404);
       }
-      if (path === '/privacy' || path === '/privacy/' || path === '/terms' || path === '/terms/') {
+      if (isPublicAppDocPath(path)) {
       return new Response(null, {
         status: 302,
         headers: {
@@ -3961,6 +3974,27 @@ app.get('/privacy', () => serveLegalPage(renderPrivacyHtml()));
 app.get('/privacy/', () => serveLegalPage(renderPrivacyHtml()));
 app.get('/terms', () => serveLegalPage(renderTermsHtml()));
 app.get('/terms/', () => serveLegalPage(renderTermsHtml()));
+app.get('/docs', () => serveLegalPage(renderDocsHtml()));
+app.get('/docs/', () => serveLegalPage(renderDocsHtml()));
+app.get('/vs/rewardful', () => serveLegalPage(renderVsComparisonHtml('rewardful')));
+app.get('/vs/rewardful/', () => serveLegalPage(renderVsComparisonHtml('rewardful')));
+app.get('/vs/tolt', () => serveLegalPage(renderVsComparisonHtml('tolt')));
+app.get('/vs/tolt/', () => serveLegalPage(renderVsComparisonHtml('tolt')));
+app.get('/vs/dub', () => serveLegalPage(renderVsComparisonHtml('dub')));
+app.get('/vs/dub/', () => serveLegalPage(renderVsComparisonHtml('dub')));
+app.get('/sitemap.xml', (c) => {
+  const origin = new URL(c.req.url).origin;
+  const appOrigin = origin.includes('127.0.0.1') || origin.includes('localhost') ? origin : `https://${readAppHost(c.env) || 'getbrel.com'}`;
+  const res = new Response(renderSitemapXml(appOrigin), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  });
+  applySecurityHeaders(res.headers);
+  return res;
+});
 app.get('/help/shopify', () => serveLegalPage(renderShopifyHelpHtml()));
 app.get('/help/shopify/', () => serveLegalPage(renderShopifyHelpHtml()));
 

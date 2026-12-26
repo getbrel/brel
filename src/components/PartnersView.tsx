@@ -33,6 +33,7 @@ interface PartnersViewProps {
   shortHost?: string;
   displayShortHost?: string;
   initialFilter?: PartnerFilter;
+  onOpenBilling?: () => void;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -77,6 +78,7 @@ export function PartnersView({
   shortHost = '',
   displayShortHost = 'brel.cc',
   initialFilter = 'all',
+  onOpenBilling,
   onReload,
   onToast,
 }: PartnersViewProps) {
@@ -229,6 +231,11 @@ export function PartnersView({
       setModalOpen(false);
       await onReload();
     } catch (err) {
+      if ((err as { code?: string })?.code === 'PLAN_UPGRADE_REQUIRED' && onOpenBilling) {
+        onToast(err instanceof Error ? err.message : 'Start your 14-day free trial to add partners.');
+        onOpenBilling();
+        return;
+      }
       onToast(err instanceof Error ? err.message : 'Could not save partner.');
     } finally {
       setSaving(false);

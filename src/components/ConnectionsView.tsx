@@ -99,7 +99,9 @@ export function ConnectionsView({
 
       {activeTab === 'ads' && (
         <AdSyncView
+          plan={plan}
           mfaVerified={mfaVerified}
+          onOpenBilling={onOpenBilling}
           onRequireStepUp={onRequireStepUp}
           onToast={onToast}
         />

@@ -4525,4 +4525,138 @@ describe('Brel Worker & SQLite Durable Object API', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('serves public /docs, /vs/* comparison pages, and /sitemap.xml with short-host redirects', async () => {
+    const env = createMemoryWorkspaceEnv('growth-pages-secret', {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+
+    for (const [path, needle] of [
+      ['/docs', 'read-only Stripe Restricted Key'],
+      ['/vs/rewardful', 'Where Rewardful wins'],
+      ['/vs/tolt', 'Where Tolt wins'],
+      ['/vs/dub', 'Where Dub Partners wins'],
+    ] as const) {
+      const res = await app.request(`https://getbrel.com${path}`, {}, env);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toContain('text/html');
+      const html = await res.text();
+      expect(html).toContain(needle);
+      expect(html).not.toMatch(/—|–|\bteam access\b/i);
+
+      const redir = await app.request(`https://brel.cc${path}`, {}, env);
+      expect(redir.status).toBe(302);
+      expect(redir.headers.get('Location')).toBe(`https://getbrel.com${path}`);
+    }
+
+    const smRes = await app.request('https://getbrel.com/sitemap.xml', {}, env);
+    expect(smRes.status).toBe(200);
+    expect(smRes.headers.get('Content-Type')).toContain('application/xml');
+    const xml = await smRes.text();
+    expect(xml).toContain('https://getbrel.com/docs');
+    expect(xml).toContain('https://getbrel.com/vs/rewardful');
+    expect(xml).toContain('https://getbrel.com/vs/tolt');
+    expect(xml).toContain('https://getbrel.com/vs/dub');
+  });
+
+  it('enforces production plan gating on partners and Studio-only ad sync endpoints', async () => {
+    const prodEnv = createMemoryWorkspaceEnv('gate-check-secret', {
+      APP_ENV: 'production',
+      APP_HOST: 'getbrel.com',
+      SHORT_HOST: 'brel.cc',
+    });
+    const cookie = await loginDevSession(prodEnv, 'gate-owner@gmail.com');
+    const me = (await (await app.request('/api/auth/me', { headers: { Cookie: cookie } }, prodEnv)).json()) as {
+      user: { workspaceSlug: string };
+    };
+    const stub = prodEnv.WORKSPACES!.get(prodEnv.WORKSPACES!.idFromName(me.user.workspaceSlug));
+
+    // Free workspace cannot create partners
+    const freePartner = await app.request(
+      '/api/partners',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ displayName: 'Blocked Partner', promoCode: 'BLK10' }),
+      },
+      prodEnv,
+    );
+    expect(freePartner.status).toBe(402);
+    expect(await freePartner.json()).toMatchObject({ code: 'PLAN_UPGRADE_REQUIRED' });
+
+    // Upgrade to Pro -> can create partner, blocked on Studio ad sync and Google CSV, can still clear tokens
+    await stub.fetch('https://do.local/billing/subscription', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro', status: 'active', interval: 'yearly' }),
+      redirect: 'manual',
+    });
+
+    const proPartner = await app.request(
+      '/api/partners',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ displayName: 'Maya Chen', promoCode: 'MAYA20' }),
+      },
+      prodEnv,
+    );
+    expect(proPartner.status).toBe(201);
+
+    const proAdPut = await app.request(
+      '/api/integrations/ad-feedback',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ metaEnabled: true, metaPixelId: '123456789' }),
+      },
+      prodEnv,
+    );
+    expect(proAdPut.status).toBe(402);
+    expect(await proAdPut.json()).toMatchObject({ code: 'STUDIO_REQUIRED' });
+
+    const proCsv = await app.request('/api/integrations/google-ads/conversions.csv', { headers: { Cookie: cookie } }, prodEnv);
+    expect(proCsv.status).toBe(402);
+    expect(await proCsv.json()).toMatchObject({ code: 'STUDIO_REQUIRED' });
+
+    const proClear = await app.request(
+      '/api/integrations/ad-feedback',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ clearMetaToken: true }),
+      },
+      prodEnv,
+    );
+    expect(proClear.status).toBe(200);
+
+    // Upgrade to Studio -> ad sync and Google CSV return 200 and seats === 1
+    await stub.fetch('https://do.local/billing/subscription', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'studio', status: 'active', interval: 'yearly' }),
+      redirect: 'manual',
+    });
+    const studioBill = (await (
+      await app.request('/api/billing/status', { headers: { Cookie: cookie } }, prodEnv)
+    ).json()) as { plan: string; seats: number };
+    expect(studioBill.plan).toBe('studio');
+    expect(studioBill.seats).toBe(1);
+
+    const studioAdPut = await app.request(
+      '/api/integrations/ad-feedback',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ metaEnabled: true, metaPixelId: '123456789' }),
+      },
+      prodEnv,
+    );
+    expect(studioAdPut.status).toBe(200);
+
+    const studioCsv = await app.request('/api/integrations/google-ads/conversions.csv', { headers: { Cookie: cookie } }, prodEnv);
+    expect(studioCsv.status).toBe(200);
+  });
 });

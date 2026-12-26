@@ -63,9 +63,11 @@ export function BillingView({
   const isTrialing = billing?.status === 'trialing';
   const hasHadSub = Boolean(billing?.stripeSubscriptionId);
   const proPrice = interval === 'yearly' ? '$24' : '$29';
-  const proPeriod = interval === 'yearly' ? '/ mo billed yearly ($288/yr)' : '/ mo';
+  const proStandardPrice = interval === 'yearly' ? '$39' : '$49';
+  const proPeriod = interval === 'yearly' ? '/ mo forever ($288/yr, standard $39/mo)' : '/ mo forever (standard $49/mo)';
   const studioPrice = interval === 'yearly' ? '$65' : '$79';
-  const studioPeriod = interval === 'yearly' ? '/ mo billed yearly ($780/yr)' : '/ mo';
+  const studioStandardPrice = interval === 'yearly' ? '$79' : '$99';
+  const studioPeriod = interval === 'yearly' ? '/ mo billed yearly ($780/yr)' : '/ mo billed monthly';
 
   async function handleCheckout(plan: 'pro' | 'studio') {
     setBusy(plan);
@@ -144,8 +146,8 @@ export function BillingView({
           }}
         >
           <div style={{ fontSize: 14, color: 'var(--ink)' }}>
-            <strong>Start your 14 day free trial ($0 today)</strong> to activate live <code className="mono">brel.cc</code>{' '}
-            links and custom brand domains. Keeping spammers off keeps links fast and trusted for real stores.
+            <strong>Start your 14-day free trial ($0 today)</strong> to activate live Stripe partner links, custom brand
+            domains, and payout exports. Founding 25 lock-in holds Pro at $24/mo forever ($288/yr).
           </div>
           <span className="pill-neutral" id="billing-plan-badge">No active trial</span>
         </div>
@@ -173,13 +175,16 @@ export function BillingView({
                 ? isTrialing
                   ? 'Trial active'
                   : `Active · ${billing?.interval ?? interval}`
-                : 'Most popular'}
+                : 'Founding 25 Lock-In'}
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
             <span className="serif tabular" style={{ fontSize: 44, lineHeight: 1 }}>
               {proPrice}
             </span>
+            <s className="mono tabular" style={{ fontSize: 15, color: 'var(--ink-muted)' }}>
+              {proStandardPrice}
+            </s>
             <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
               {proPeriod}
             </span>
@@ -187,11 +192,11 @@ export function BillingView({
           <div style={{ display: 'grid', gap: 8, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span><strong>{hasHadSub ? 'Full access' : '14 day free trial · $0 due today'}</strong></span>
+              <span><strong>{hasHadSub ? 'Locked forever for the first 25 customers' : '14-day free trial ($0 today) · locked forever for first 25'}</strong></span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>25,000 included clicks every month (never pauses during spikes)</span>
+              <span>25,000 included clicks/mo · unlimited affiliates &amp; revenue</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
@@ -199,11 +204,15 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Shopify and Stripe net sales after tax and refunds</span>
+              <span>Stripe Checkout, Payment Links, $0 trials &amp; recurring renewals</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>All time history, lifetime repeat renewals, shareable partner reports, and Copilot ({agentKeyCount} active)</span>
+              <span>Hijack Guard holds, pro-rata refund &amp; dispute clawbacks</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Live partner portals + Wise, PayPal, ACH &amp; 2026 1099-NEC CSVs ({agentKeyCount} agent keys)</span>
             </div>
           </div>
 
@@ -252,13 +261,16 @@ export function BillingView({
                 ? isTrialing
                   ? 'Trial active'
                   : `Active · ${billing?.interval ?? interval}`
-                : 'Teams & Agencies'}
+                : 'Ads & High Volume'}
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
             <span className="serif tabular" style={{ fontSize: 44, lineHeight: 1 }}>
               {studioPrice}
             </span>
+            <s className="mono tabular" style={{ fontSize: 15, color: 'var(--ink-muted)' }}>
+              {studioStandardPrice}
+            </s>
             <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
               {studioPeriod}
             </span>
@@ -266,11 +278,7 @@ export function BillingView({
           <div style={{ display: 'grid', gap: 8, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span><strong>{hasHadSub ? 'Full access' : '14 day free trial · $0 due today'}</strong></span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>250,000 included clicks every month (never pauses during spikes)</span>
+              <span>250,000 included clicks/mo (never pauses during spikes)</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
@@ -278,11 +286,15 @@ export function BillingView({
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Everything in Pro with all time history, team access, and higher order volume</span>
+              <span>Everything in Pro with unlimited affiliates &amp; revenue</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
               <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
-              <span>Priority email support</span>
+              <span>Server-side Meta Conversions API for Stripe purchases</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: 3 }} />
+              <span>Refund-adjusted Google Ads offline CSV + priority founder support</span>
             </div>
           </div>
 

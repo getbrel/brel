@@ -526,6 +526,7 @@ function AuthenticatedApp() {
               shortHost={shortHost}
               displayShortHost={displayShortHost}
               initialFilter={partnersInitialFilter}
+              onOpenBilling={() => setActivePage('billing')}
               onReload={loadWorkspaceData}
               onToast={showToast}
             />
@@ -666,6 +667,10 @@ function AuthenticatedApp() {
         links={links}
         onClose={() => setWalkthroughOpen(false)}
         onComplete={completeWalkthrough}
+        onOpenBilling={() => {
+          setWalkthroughOpen(false);
+          setActivePage('billing');
+        }}
         onReload={loadWorkspaceData}
         onToast={showToast}
       />

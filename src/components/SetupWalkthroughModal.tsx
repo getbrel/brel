@@ -18,29 +18,38 @@ interface SetupWalkthroughModalProps {
   links: ShortLinkRecord[];
   onClose: () => void;
   onComplete: () => void;
+  onOpenBilling?: () => void;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
-const STEPS = ['1. Make a Link', '2. Connect Store', '3. Check Sales'] as const;
+const STEPS = ['1. Connect Stripe', '2. Make a Link', '3. Check Sales'] as const;
 
-type OnboardingVertical = 'shopify' | 'stripe' | 'creator' | 'agency';
+type OnboardingVertical = 'stripe' | 'shopify' | 'creator' | 'agency';
+
+const STRIPE_READ_PERMISSIONS = [
+  'Charges: Read',
+  'Checkout Sessions: Read',
+  'Customers: Read',
+  'Invoices: Read',
+  'Subscriptions: Read',
+] as const;
 
 const VERTICAL_PRESETS: Record<
   OnboardingVertical,
   { label: string; dest: string; slugPlaceholder: string; promoPlaceholder: string }
 > = {
+  stripe: {
+    label: 'Stripe / SaaS',
+    dest: 'https://buy.stripe.com/your-checkout',
+    slugPlaceholder: 'maya',
+    promoPlaceholder: 'MAYA20',
+  },
   shopify: {
     label: 'Shopify Store',
     dest: 'https://yourstore.com/products/bestseller',
     slugPlaceholder: 'reel-drop',
     promoPlaceholder: 'REEL15',
-  },
-  stripe: {
-    label: 'Stripe / Digital',
-    dest: 'https://buy.stripe.com/your-checkout',
-    slugPlaceholder: 'course-launch',
-    promoPlaceholder: 'LAUNCH20',
   },
   creator: {
     label: 'Creator Sponsors',
@@ -72,17 +81,19 @@ export function SetupWalkthroughModal({
   links,
   onClose,
   onComplete,
+  onOpenBilling,
   onReload,
   onToast,
 }: SetupWalkthroughModalProps) {
   const [step, setStep] = useState(0);
-  const [vertical, setVertical] = useState<OnboardingVertical>('shopify');
-  const [destUrl, setDestUrl] = useState(VERTICAL_PRESETS.shopify.dest);
+  const [vertical, setVertical] = useState<OnboardingVertical>('stripe');
+  const [destUrl, setDestUrl] = useState(VERTICAL_PRESETS.stripe.dest);
   const [destTouched, setDestTouched] = useState(false);
   const [slug, setSlug] = useState('');
   const [promoCode, setPromoCode] = useState('');
   const [creating, setCreating] = useState(false);
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
+  const [needsTrial, setNeedsTrial] = useState(false);
 
   const [stripeCfg, setStripeCfg] = useState<StripeIntegrationConfig | null>(null);
   const [shopifyCfg, setShopifyCfg] = useState<ShopifyIntegrationConfig | null>(null);
@@ -94,6 +105,7 @@ export function SetupWalkthroughModal({
   useEffect(() => {
     if (!open) return;
     setStep(0);
+    setNeedsTrial(false);
     setSyncReceipt(null);
     void Promise.all([
       fetchStripeIntegration().then((c) => setStripeCfg(c)).catch(() => null),
@@ -117,6 +129,7 @@ export function SetupWalkthroughModal({
   async function handleCreateQuickLink() {
     if (!destUrl.trim()) return;
     setCreating(true);
+    setNeedsTrial(false);
     try {
       const link = await createLink({
         url: destUrl.trim(),
@@ -127,8 +140,12 @@ export function SetupWalkthroughModal({
       setCreatedSlug(link.key);
       await onReload();
       onToast(`Created ${link.key}`);
-      setStep(1);
+      setStep(2);
     } catch (err) {
+      if ((err as { code?: string })?.code === 'PLAN_UPGRADE_REQUIRED') {
+        setNeedsTrial(true);
+        return;
+      }
       onToast(err instanceof Error ? err.message : 'Could not create link');
     } finally {
       setCreating(false);
@@ -218,10 +235,10 @@ export function SetupWalkthroughModal({
   );
 
   const stripeCard = (
-    <div className="surface-card-tight" style={{ display: 'grid', gap: 8 }}>
+    <div className="surface-card-tight" style={{ display: 'grid', gap: 10 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <CreditCard size={16} /> <strong>Stripe</strong>
+          <CreditCard size={16} /> <strong>Stripe (Read-Only Restricted Key)</strong>
         </span>
         {stripeCfg?.apiKeyConfigured ? (
           <span className="pill-yes">Connected</span>
@@ -233,18 +250,25 @@ export function SetupWalkthroughModal({
             className="btn btn-secondary btn-sm"
             style={{ textDecoration: 'none' }}
           >
-            <ExternalLink size={13} /> Create Read-Only Key in Stripe
+            <ExternalLink size={13} /> Open Stripe Restricted Key
           </a>
         )}
       </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {STRIPE_READ_PERMISSIONS.map((perm) => (
+          <span key={perm} className="pill-neutral mono" style={{ fontSize: 11 }}>
+            <Check size={11} /> {perm}
+          </span>
+        ))}
+      </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <input
-          className="input"
+          className="input mono"
           type="password"
           style={{ flex: '1 1 180px', minHeight: 36 }}
           value={stripeApiKey}
           onChange={(e) => setStripeApiKey(e.target.value)}
-          placeholder="Paste your Stripe key (rk_…)…"
+          placeholder="Paste your Stripe key (rk_live_... or rk_test_...)"
         />
         <button
           type="button"
@@ -252,9 +276,12 @@ export function SetupWalkthroughModal({
           disabled={busy !== null || !stripeApiKey.trim()}
           onClick={() => void handleConnectStripe()}
         >
-          {busy === 'stripe' ? 'Connecting…' : 'Connect'}
+          {busy === 'stripe' ? 'Connecting...' : 'Connect'}
         </button>
       </div>
+      <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-secondary)' }}>
+        No credit card needed to connect Stripe and verify your billing events.
+      </p>
     </div>
   );
 
@@ -304,10 +331,36 @@ export function SetupWalkthroughModal({
               <div>
                 <div className="eyebrow" style={{ marginBottom: 4 }}>Step 1 of 3</div>
                 <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 700 }}>
+                  Connect Stripe first
+                </h3>
+                <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
+                  Connect a read-only Stripe Restricted Key so Brel can verify invoices, renewals, and refunds. Your key stays encrypted and private.
+                </p>
+              </div>
+
+              {stripeFirst ? (
+                <>
+                  {stripeCard}
+                  {shopifyCard}
+                </>
+              ) : (
+                <>
+                  {shopifyCard}
+                  {stripeCard}
+                </>
+              )}
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="surface-card" style={{ display: 'grid', gap: 14 }}>
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 4 }}>Step 2 of 3</div>
+                <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 700 }}>
                   Make your first short link
                 </h3>
                 <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                  Paste a product page or checkout link you share with customers.
+                  Paste a Stripe Payment Link, pricing page, or checkout URL you share with partners.
                 </p>
               </div>
               <div style={{ display: 'grid', gap: 6 }}>
@@ -349,7 +402,7 @@ export function SetupWalkthroughModal({
                   />
                 </div>
                 <div className="field-group">
-                  <label className="field-label" htmlFor="walkthrough-promo">Backup discount code (optional)</label>
+                  <label className="field-label" htmlFor="walkthrough-promo">Backup promo code (optional)</label>
                   <input
                     id="walkthrough-promo"
                     className="input mono"
@@ -359,6 +412,31 @@ export function SetupWalkthroughModal({
                   />
                 </div>
               </div>
+              {needsTrial && (
+                <div
+                  id="walkthrough-trial-callout"
+                  style={{
+                    background: 'var(--emerald-bg)',
+                    border: '1px solid var(--emerald-line)',
+                    borderRadius: 'var(--r-md)',
+                    padding: 12,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: 13, color: 'var(--ink)' }}>
+                    Start your 14-day free trial ($0 today) to activate live links.
+                  </span>
+                  {onOpenBilling && (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={onOpenBilling}>
+                      Open Plan &amp; Billing
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="sandbox-preview">
                 <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
                   Preview: <strong style={{ color: 'var(--ink)' }}>brel.cc/{previewSlug}</strong>
@@ -369,35 +447,9 @@ export function SetupWalkthroughModal({
                   disabled={creating || !destUrl.trim()}
                   onClick={() => void handleCreateQuickLink()}
                 >
-                  {creating ? 'Creating…' : 'Create & Continue'}
+                  {creating ? 'Creating...' : 'Create & Continue'}
                 </button>
               </div>
-            </div>
-          )}
-
-          {step === 1 && (
-            <div className="surface-card" style={{ display: 'grid', gap: 14 }}>
-              <div>
-                <div className="eyebrow" style={{ marginBottom: 4 }}>Step 2 of 3</div>
-                <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 700 }}>
-                  Connect your store
-                </h3>
-                <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                  Pick Shopify or Stripe so Brel can count your sales automatically. Your login details stay encrypted and private.
-                </p>
-              </div>
-
-              {stripeFirst ? (
-                <>
-                  {stripeCard}
-                  {shopifyCard}
-                </>
-              ) : (
-                <>
-                  {shopifyCard}
-                  {stripeCard}
-                </>
-              )}
             </div>
           )}
 
@@ -406,10 +458,10 @@ export function SetupWalkthroughModal({
               <div>
                 <div className="eyebrow" style={{ marginBottom: 4 }}>Step 3 of 3</div>
                 <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 700 }}>
-                  You&apos;re live!
+                  You&apos;re live
                 </h3>
                 <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                  Share <code>brel.cc/{previewSlug}</code> anywhere — clicks, sales, and repeat renewals are tracked automatically with all-time history (90-day default click window, adjustable up to 1 year in Settings). Want to pull in recent orders now?
+                  Share <code>brel.cc/{previewSlug}</code> anywhere. Clicks, trials, and repeat Stripe renewals track automatically (90-day default click window, adjustable up to 1 year in Settings). Payment Links (<code>buy.stripe.com</code>) work with zero code; add the site script for custom Checkout pages.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -440,7 +492,7 @@ export function SetupWalkthroughModal({
                   onClick={() => void handleSync('stripe')}
                 >
                   <RefreshCw size={15} />
-                  {busy === 'sync-stripe' ? 'Checking…' : 'Check Stripe Sales'}
+                  {busy === 'sync-stripe' ? 'Checking...' : 'Check Stripe Sales'}
                 </button>
                 <button
                   type="button"
@@ -449,7 +501,7 @@ export function SetupWalkthroughModal({
                   onClick={() => void handleSync('shopify')}
                 >
                   <RefreshCw size={15} />
-                  {busy === 'sync-shopify' ? 'Checking…' : 'Check Shopify Sales'}
+                  {busy === 'sync-shopify' ? 'Checking...' : 'Check Shopify Sales'}
                 </button>
               </div>
 
@@ -469,7 +521,7 @@ export function SetupWalkthroughModal({
           </button>
           {step < 2 ? (
             <button id="walkthrough-next-btn" type="button" className="btn btn-primary" onClick={() => setStep((s) => Math.min(2, s + 1))}>
-              {step === 0 ? 'Next: Connect Store' : 'Next: Check Sales'}
+              {step === 0 ? 'Next: Make a Link' : 'Next: Check Sales'}
             </button>
           ) : (
             <button id="walkthrough-finish-btn" type="button" className="btn btn-primary" onClick={onComplete}>

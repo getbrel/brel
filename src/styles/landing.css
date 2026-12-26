@@ -52,6 +52,31 @@
   padding-inline: 28px;
 }
 
+/* ---------- Founding 25 Announcement Ribbon ---------- */
+.lp-founding-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--lp-forest);
+  color: #faf8f4;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.lp-founding-bar a {
+  color: #a7f3d0;
+  font-weight: 700;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.lp-founding-bar a:hover {
+  color: #ffffff;
+}
+
 /* ---------- Sticky Glass Navbar ---------- */
 .lp-nav-wrap {
   position: sticky;
@@ -373,15 +398,109 @@
   color: var(--lp-ink-3);
 }
 
+.lp-hero-trust-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin: 12px 0 6px;
+}
+
 .lp-hero-trust {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px 18px;
-  margin: 12px 0 28px;
+  margin: 0;
   font-size: 11.5px;
   color: var(--lp-ink-3);
   letter-spacing: 0.01em;
+}
+
+.lp-walkthrough-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 81, 50, 0.24);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--lp-forest);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.lp-walkthrough-btn:hover {
+  background: rgba(15, 81, 50, 0.08);
+  border-color: var(--lp-forest);
+}
+
+.lp-fit-note {
+  margin: 0 0 22px;
+  font-size: 12.5px;
+  color: var(--lp-ink-3);
+}
+
+.lp-price-strike {
+  font-size: 18px;
+  color: var(--lp-ink-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.lp-founder-note {
+  margin: 16px 0 0;
+  font-size: 13.5px;
+  color: var(--lp-ink-3);
+}
+
+.lp-portal-foot {
+  font-size: 10px;
+  color: var(--lp-dark-muted);
+  border-top: 1px solid var(--lp-pine-line);
+  padding-top: 8px;
+  text-align: right;
+}
+
+.lp-walkthrough-list {
+  display: grid;
+  gap: 10px;
+}
+
+.lp-walkthrough-item {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--lp-soft);
+  border: 1px solid var(--lp-line);
+}
+
+.lp-wt-time {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--lp-forest);
+  padding-top: 2px;
+}
+
+.lp-walkthrough-item strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--lp-ink);
+  margin-bottom: 2px;
+}
+
+.lp-walkthrough-item p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--lp-ink-2);
+  line-height: 1.45;
 }
 
 /* ---------- Hero 3D Living Stage ---------- */
@@ -2664,46 +2783,64 @@
   .lp-obsidian-band {
     padding: 64px 0;
   }
+  .lp-founding-bar {
+    padding: 5px 10px;
+    font-size: 11px;
+    gap: 8px;
+  }
+  .lp-hide-mobile {
+    display: none;
+  }
   .lp-hero {
-    padding: 18px 0 38px;
+    padding: 14px 0 38px;
   }
   .lp-hero-title {
-    font-size: 2.02rem;
-    line-height: 1.06;
-    margin-bottom: 10px;
+    font-size: 1.92rem;
+    line-height: 1.05;
+    margin-bottom: 8px;
   }
   .lp-hero-sub {
-    font-size: 14.5px;
-    line-height: 1.42;
-    margin-bottom: 14px;
+    font-size: 13.5px;
+    line-height: 1.38;
+    margin-bottom: 10px;
   }
   .lp-hero-badge {
-    font-size: 11px;
-    line-height: 1.25;
-    padding: 4px 11px;
-    margin-bottom: 10px;
+    font-size: 10.5px;
+    line-height: 1.2;
+    padding: 3px 10px;
+    margin-bottom: 8px;
     white-space: nowrap;
   }
+  .lp-hero-trust-row {
+    gap: 6px 8px;
+    margin: 7px 0 4px;
+  }
   .lp-hero-trust {
-    margin: 9px 0 16px;
-    font-size: 11px;
+    font-size: 10.5px;
+  }
+  .lp-walkthrough-btn {
+    padding: 3px 9px;
+    font-size: 10.5px;
+  }
+  .lp-fit-note {
+    display: none;
   }
   .lp-hero-cta-pill {
     flex-direction: column;
-    border-radius: 16px;
-    padding: 6px;
-    gap: 6px;
+    border-radius: 14px;
+    padding: 5px;
+    gap: 5px;
   }
   .lp-hero-cta-pill input {
     width: 100%;
-    padding: 8px 10px;
-    font-size: 14px;
+    padding: 6px 10px;
+    font-size: 13.5px;
     text-align: center;
   }
   .lp-hero-cta-pill .lp-btn-primary {
     width: 100%;
-    min-height: 40px;
-    padding: 9px 16px;
+    min-height: 38px;
+    padding: 8px 14px;
   }
   .lp-stage-chrome {
     padding: 10px 12px;

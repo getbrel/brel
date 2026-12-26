@@ -2504,7 +2504,7 @@ export class LinkWorkspaceDO {
     // ─── BILLING / SUBSCRIPTION STATE ─────────────────────────────────────────
     const getPlanQuotas = (plan: 'free' | 'pro' | 'studio') => {
       if (plan === 'studio') {
-        return { linkLimit: null, clickLimit: 250_000, domainLimit: 5, seats: 5, revenuePreviewDays: null };
+        return { linkLimit: null, clickLimit: 250_000, domainLimit: 5, seats: 1, revenuePreviewDays: null };
       }
       if (plan === 'pro') {
         return { linkLimit: null, clickLimit: 25_000, domainLimit: 1, seats: 1, revenuePreviewDays: null };
@@ -2518,6 +2518,12 @@ export class LinkWorkspaceDO {
       if (val === 'studio') return 'studio';
       if (val === 'pro') return 'pro';
       return 'free';
+    };
+    const getCurrentPlan = (): 'free' | 'pro' | 'studio' => {
+      const subRow = this.state.storage.sql
+        .exec(`SELECT plan, status FROM subscriptions WHERE id = 'current' LIMIT 1`)
+        .toArray()[0];
+      return normalizePlan(subRow?.plan, subRow?.status);
     };
 
     if (path === '/billing/status' && request.method === 'GET') {
@@ -6365,6 +6371,16 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     }
 
     if (path === '/partners' && request.method === 'POST') {
+      if (isProductionEnv(this.env) && getCurrentPlan() === 'free') {
+        return Response.json(
+          {
+            ok: false,
+            code: 'PLAN_UPGRADE_REQUIRED',
+            message: 'Start your 14-day free trial ($0 today) in Plan & Billing to add live partners.',
+          },
+          { status: 402 },
+        );
+      }
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const displayName = sanitizeStr(body.displayName, 80);
       if (!displayName) {
@@ -6891,6 +6907,22 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
 
     if (path === '/integrations/ad-feedback' && request.method === 'PUT') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const isDisconnectOnly =
+        (body.clearMetaToken === true || body.clearGoogleTokens === true) &&
+        body.metaEnabled !== true &&
+        body.googleEnabled !== true &&
+        !body.metaAccessToken &&
+        !body.googleAccessToken;
+      if (isProductionEnv(this.env) && !isDisconnectOnly && getCurrentPlan() !== 'studio') {
+        return Response.json(
+          {
+            ok: false,
+            code: 'STUDIO_REQUIRED',
+            message: 'Meta Conversions API and Google Ads sync are included on Brel Studio ($65/mo billed yearly).',
+          },
+          { status: 402 },
+        );
+      }
       const keys = this.resolveEncryptionKeys(request);
       if (typeof body.metaEnabled === 'boolean') this.setSetting('ad_meta_enabled', body.metaEnabled ? '1' : '0');
       if (typeof body.metaPixelId === 'string') {
@@ -6986,6 +7018,16 @@ ${ogImage ? `<meta name="twitter:image" content="${ogImage}" />` : ''}
     }
 
     if (path === '/integrations/google-ads/conversions.csv' && request.method === 'GET') {
+      if (isProductionEnv(this.env) && getCurrentPlan() !== 'studio') {
+        return Response.json(
+          {
+            ok: false,
+            code: 'STUDIO_REQUIRED',
+            message: 'Google Ads offline conversion CSV exports are included on Brel Studio ($65/mo billed yearly).',
+          },
+          { status: 402 },
+        );
+      }
       const convName = sanitizeStr(url.searchParams.get('name'), 80) ?? 'Brel Purchase';
       const rows = this.state.storage.sql
         .exec(

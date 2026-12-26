@@ -14,7 +14,7 @@ function renderLegalShell(title: string, subtitle: string, bodyHtml: string, act
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#F8F6F1" />
-    <title>${title} — Brel</title>
+    <title>${title} | Brel</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <style>
       :root {
@@ -355,12 +355,12 @@ export function renderTermsHtml(): string {
       <p>Both plans start with a 14-day free trial ($0 due today, card required to prevent spam and abuse). After day 14, subscriptions bill automatically on a recurring monthly or annual basis in USD via Stripe:</p>
       <div class="plan-grid">
         <div class="plan">
-          <strong>Pro — $29/mo or $288/yr ($24/mo billed yearly)</strong>
-          <span>14-day free trial, 25,000 included clicks/mo, 1 custom brand domain with automatic HTTPS, all-time click and sales history, lifetime repeat order and renewal tracking (90-day default first-purchase click window, adjustable up to 1 year), and shareable partner reports.</span>
+          <strong>Pro: $29/mo or $288/yr ($24/mo billed yearly)</strong>
+          <span>14-day free trial, 25,000 included clicks/mo, unlimited affiliates and affiliate revenue, 1 custom brand domain with automatic HTTPS, Stripe Checkout/Payment Links/renewals, Hijack Guard, and payout CSV exports.</span>
         </div>
         <div class="plan">
-          <strong>Studio — $79/mo or $780/yr ($65/mo billed yearly)</strong>
-          <span>14-day free trial, 250,000 included clicks/mo, up to 5 custom brand domains, all-time history, team access, higher order volume, and priority support.</span>
+          <strong>Studio: $79/mo or $780/yr ($65/mo billed yearly)</strong>
+          <span>14-day free trial, 250,000 included clicks/mo, up to 5 custom brand domains, all-time history, Meta Conversions API, Google Ads offline CSV exports, and priority email support.</span>
         </div>
       </div>
       <p>

@@ -38,6 +38,7 @@ export function BentoShowcase() {
   const calc = useMemo(() => {
     const payouts = Math.round(revenue * rate);
     const brelAnnual = 288;
+    const brelStandardAnnual = 468;
 
     const rewardfulMo = revenue <= 7500 ? 49 : revenue <= 15000 ? 99 : 149;
     const rewardfulAnnual = rewardfulMo * 12;
@@ -50,7 +51,8 @@ export function BentoShowcase() {
     const dubAnnual = (dubSub + Math.round(payouts * (dubFeePct / 100))) * 12;
 
     const rows: Array<{ name: string; val: number; tone: 'brel' | 'amber' | 'danger' }> = [
-      { name: 'Brel Pro ($24/mo yr · no cap · $0 fee)', val: brelAnnual, tone: 'brel' },
+      { name: 'Brel Founding Pro ($24/mo yr · no cap · $0 fee)', val: brelAnnual, tone: 'brel' },
+      { name: 'Brel Standard Pro ($39/mo yr · after first 25)', val: brelStandardAnnual, tone: 'brel' },
       { name: `Rewardful ($${rewardfulMo}/mo${revenue > 30000 ? '+' : ''} cap tier)`, val: rewardfulAnnual, tone: 'amber' },
       { name: `Tolt ($${toltSub}/mo + 2% payout fee)`, val: toltAnnual, tone: 'amber' },
       { name: `Dub Partners ($${dubSub}/mo + ${dubFeePct}% fee)`, val: dubAnnual, tone: 'danger' },
@@ -152,7 +154,7 @@ export function BentoShowcase() {
             </div>
 
             <p className="lp-bento-note">
-              Based on public 2026 pricing (Rewardful shown before optional 3% managed payout fee). Brel Pro is $24/mo billed yearly ($288/yr) or $29/mo monthly. Standard Wise, PayPal, or bank transfer fees apply.
+              Based on public 2026 pricing. Dub&apos;s 5% and Tolt&apos;s 2% include automated global payouts; Brel exports ready-to-upload CSVs for your own Wise, PayPal, or bank ACH account ($0 Brel fee; standard rail fees apply).
             </p>
           </article>
 
@@ -219,8 +221,8 @@ export function BentoShowcase() {
                 <span>None</span>
               </div>
               <div className="lp-sync-log-row muted mono">
-                <span>Also supports Shopify stores</span>
-                <span>Built in</span>
+                <span>Read-only Stripe key</span>
+                <span>5 read permissions</span>
               </div>
             </div>
           </article>
@@ -248,6 +250,7 @@ export function BentoShowcase() {
                   <div><span>Paid</span><strong className="mono">42</strong></div>
                   <div><span>Status</span><strong className="mono lp-status-active">Active</strong></div>
                 </div>
+                <div className="lp-portal-foot mono">Tracked with Brel</div>
               </div>
 
               <div className="lp-tax-mock">

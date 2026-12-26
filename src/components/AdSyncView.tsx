@@ -10,12 +10,14 @@ import {
 } from '../api.js';
 
 interface AdSyncViewProps {
+  plan?: 'free' | 'pro' | 'studio';
   mfaVerified?: boolean;
+  onOpenBilling?: () => void;
   onRequireStepUp?: (reason: string, onComplete?: () => void | Promise<void>) => void;
   onToast: (msg: string) => void;
 }
 
-export function AdSyncView({ mfaVerified = true, onRequireStepUp, onToast }: AdSyncViewProps) {
+export function AdSyncView({ plan, mfaVerified = true, onOpenBilling, onRequireStepUp, onToast }: AdSyncViewProps) {
   const [cfg, setCfg] = useState<AdFeedbackConfig | null>(null);
 
   const [metaEnabled, setMetaEnabled] = useState(false);
@@ -148,6 +150,8 @@ export function AdSyncView({ mfaVerified = true, onRequireStepUp, onToast }: AdS
     }
   }
 
+  const studioLocked = Boolean(plan && plan !== 'studio');
+
   return (
     <div id="ad-sync-view" style={{ display: 'grid', gap: 18 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
@@ -155,10 +159,45 @@ export function AdSyncView({ mfaVerified = true, onRequireStepUp, onToast }: AdS
           <div className="eyebrow">Ad platforms</div>
           <h1 className="page-title">Ad Sync</h1>
           <p className="page-subtitle">
-            Connect Meta and Google in one click so ads learn from kept orders after tax and refunds.
+            Connect Meta and Google so ads learn from kept Stripe orders after tax and refunds.
           </p>
         </div>
       </div>
+
+      {studioLocked && (
+        <div
+          id="ad-sync-studio-banner"
+          className="surface-card"
+          style={{
+            borderColor: 'var(--emerald-line)',
+            background: 'var(--emerald-bg)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'grid', gap: 3 }}>
+            <strong style={{ fontSize: 14.5, color: 'var(--ink)' }}>
+              Included in Brel Studio ($65/mo billed yearly)
+            </strong>
+            <span style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+              Server-side Meta Conversions API sync and refund-adjusted Google Ads offline conversion CSV exports are part of Studio.
+            </span>
+          </div>
+          {onOpenBilling && (
+            <button
+              id="ad-sync-upgrade-btn"
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onOpenBilling}
+            >
+              Upgrade to Studio
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="split-2" style={{ alignItems: 'start' }}>
         {/* Meta Ads Card */}

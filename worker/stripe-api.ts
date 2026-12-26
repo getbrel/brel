@@ -244,8 +244,8 @@ export async function createStripeBillingCheckout(
       plan === 'studio' ? 'Brel Studio' : 'Brel Pro';
     form['line_items[0][price_data][product_data][description]'] =
       plan === 'studio'
-        ? '14 day free trial, 250,000 included clicks/mo, up to 5 custom domains, all-time sales history, team access, and Shopify & Stripe attribution.'
-        : '14 day free trial, 25,000 included clicks/mo, 1 custom brand domain with automatic HTTPS, all-time sales history, and Shopify & Stripe attribution.';
+        ? '14-day free trial, 250,000 included clicks/mo, up to 5 custom domains, Meta Conversions API, Google Ads offline CSV exports, and priority email support.'
+        : '14-day free trial, 25,000 included clicks/mo, 1 custom brand domain with automatic HTTPS, unlimited affiliates and revenue, and Stripe Checkout/renewal attribution.';
   }
 
   const res = await stripeRequest<{ id?: string; url?: string }>(
