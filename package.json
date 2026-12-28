@@ -22,8 +22,8 @@
     "@duckdb/duckdb-wasm": "^1.33.1-dev57.0",
     "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^14.2.1",
-    "hono": "^5.0.3",
-    "lucide-react": "^1.90.0",
+    "hono": "^5.0.5",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "uqr": "^0.1.3"
